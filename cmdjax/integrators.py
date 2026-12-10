@@ -15,9 +15,17 @@ SICMD in 2-D/3-D uses ADI on the diffusion with the reaction explicit:
 ``adi="pr"``  Peaceman-Rachford (2-D only), second order in the splitting:
     (I - dt/2 D Dx) V*      = (I + dt/2 D Dy) V^n + dt/2 R_V(V^n)
     (I - dt/2 D Dy) V^{n+1} = (I + dt/2 D Dx) V*  + dt/2 R_V(V^n)
+``adi="douglas"`` Douglas-Gunn (Douglas 1962), any dimension, second order
+    in the splitting and unconditionally stable for the diffusion in 3-D
+    (where Peaceman-Rachford is not).  With L_i = D * D2hat along axis i:
+    (I - dt/2 L_1) W_1 = (I + dt/2 L_1 + dt sum_{i>1} L_i) V^n + dt R_V(V^n)
+    (I - dt/2 L_i) W_i = W_{i-1} - dt/2 L_i V^n,          i = 2..d
+    V^{n+1} = W_d
 ``adi="lod"`` Locally one-dimensional (Yanenko) splitting, any dimension,
     first order and unconditionally stable, the direct extension of (4.7):
     (I - dt D Dx) V* = V^n + dt R_V(V^n);  (I - dt D Dy) V** = V*;  ...
+
+Default (``adi=None``): "pr" in 2-D, "douglas" in 3-D.
 
 Gating variables are always advanced with explicit Euler.
 """
@@ -35,29 +43,31 @@ from .solvers import make_solver
 
 
 class Simulation:
-    def __init__(self, grids, model, dt, method="sicmd", solver="dense", adi="pr", dtype=None):
+    def __init__(self, grids, model, dt, method="sicmd", solver="dense", adi=None, dtype=None):
         if isinstance(grids, Grid1D):
             grids = [grids]
         self.grids = list(grids)
         self.model = model
         self.dt = float(dt)
         self.method = method.lower()
-        self.adi = adi.lower()
         self.solver_name = solver
         self.dtype = dtype or jnp.result_type(float)
         self.shape = tuple(g.n for g in self.grids)
         ndim = len(self.grids)
+        self.adi = (adi or ("pr" if ndim == 2 else "douglas")).lower()
+        if self.adi not in ("pr", "douglas", "lod"):
+            raise ValueError("adi must be 'pr', 'douglas' or 'lod'")
         if self.method not in ("cmd", "sicmd"):
             raise ValueError("method must be 'cmd' or 'sicmd'")
         if self.method == "sicmd" and ndim > 1 and self.adi == "pr" and ndim != 2:
-            raise ValueError("Peaceman-Rachford ADI is 2-D only; use adi='lod'")
+            raise ValueError("Peaceman-Rachford ADI is 2-D only; use adi='douglas' or 'lod'")
 
         self._d2 = [g.ops(self.dtype)[1] for g in self.grids]
         dcoef = model.diffusion
         self._solves = []
         if self.method == "sicmd":
             c = self.dt * dcoef
-            if ndim == 2 and self.adi == "pr":
+            if ndim > 1 and self.adi in ("pr", "douglas"):
                 c = 0.5 * c
             for g, d2 in zip(self.grids, self._d2):
                 a = sp.identity(g.n, format="csr") - c * g.d2hat()
@@ -87,6 +97,14 @@ class Simulation:
             d2x, d2y = self._d2
             vs = sx(v + h * dcoef * d2y(v, 1) + h * rates[0], 0)
             v_new = sy(vs + h * dcoef * d2x(vs, 0) + h * rates[0], 1)
+        elif self.adi == "douglas":
+            h = 0.5 * dt
+            lv = [dcoef * d2(v, ax) for ax, d2 in enumerate(self._d2)]
+            w = v + dt * rates[0] + dt * sum(lv[1:]) + h * lv[0]
+            w = self._solves[0](w, 0)
+            for ax in range(1, len(self.grids)):
+                w = self._solves[ax](w - h * lv[ax], ax)
+            v_new = w
         else:  # lod
             v_new = v + dt * rates[0]
             for ax, s in enumerate(self._solves):

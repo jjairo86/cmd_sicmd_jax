@@ -175,6 +175,28 @@ class Grid1D:
 
         return extend, apply_d2hat
 
+    def ops_d1(self, dtype=None):
+        """Return a jittable ``apply_d1hat(v, axis)``: first derivative at the
+        interior points of interior data, with the no-flux end values
+        rebuilt first (same windowed batched-GEMM layout as ``apply_d2hat``).
+        Needed for the anisotropic/phase-field operator (mixed derivatives
+        and grad(phi) . D grad(E) terms)."""
+        dtype = dtype or jnp.result_type(float)
+        win = jnp.asarray(self.windows.reshape(-1))
+        d1i_t = jnp.asarray(self.d1[1:-1].T, dtype=dtype)  # (nc, nc-2)
+        bc = jnp.asarray(self.bc, dtype=dtype)
+        ni, nc = self.ni, self.nc
+
+        def apply_d1hat(v, axis):
+            v = jnp.moveaxis(v, axis, -1)
+            ends = v @ bc.T
+            full = jnp.concatenate([ends[..., :1], v, ends[..., 1:]], axis=-1)
+            w = jnp.take(full, win, axis=-1).reshape(full.shape[:-1] + (ni, nc))
+            out = (w @ d1i_t).reshape(v.shape)
+            return jnp.moveaxis(out, -1, axis)
+
+        return apply_d1hat
+
 
 def extend_all(v, grids, dtype=None):
     """Rebuild the full (boundary-inclusive) array from interior values."""
