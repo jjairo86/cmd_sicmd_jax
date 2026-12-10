@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cmdjax"
+version = "0.1.0"
+description = "Chebyshev multidomain pseudospectral CMD/SICMD solvers for reaction-diffusion (cardiac) models in JAX"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["jax>=0.4.30", "numpy", "scipy"]
+
+[project.optional-dependencies]
+cuda = ["jax[cuda12]"]
+examples = ["matplotlib"]
+test = ["pytest"]
+
+[tool.setuptools]
+packages = ["cmdjax"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
