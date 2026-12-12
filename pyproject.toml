@@ -13,6 +13,7 @@ dependencies = ["jax>=0.4.30", "numpy", "scipy"]
 [project.optional-dependencies]
 cuda = ["jax[cuda12]"]
 examples = ["matplotlib"]
+nifti = ["nibabel"]
 test = ["pytest"]
 
 [tool.setuptools]

@@ -14,7 +14,7 @@ on the JAX install (`pip install -e .[cuda]` for NVIDIA GPUs).
 ## Install and test
 
 ```bash
-pip install -e .[examples,test]        # CPU
+pip install -e .[examples,test,nifti]  # CPU
 pip install -e .[examples,test,cuda]   # NVIDIA GPU (CUDA 12)
 pytest
 ```
@@ -56,6 +56,9 @@ variables advanced by explicit Euler. In 2-D/3-D the diffusion is split by ADI:
 * `adi="pr"`: Peaceman–Rachford (2-D only). Each half step is implicit in one
   direction and explicit in the other, with the reaction split evenly. It is
   second order for the diffusion.
+* `adi="douglas"`: Douglas–Gunn, available in any dimension. It is second
+  order and unconditionally stable for the diffusion in 3-D, where
+  Peaceman–Rachford is not. This is the default in 3-D.
 * `adi="lod"`: locally one-dimensional (Yanenko) splitting, available in any
   dimension. It is first order and the literal extension of (4.7).
 
@@ -85,6 +88,89 @@ CMD is cheaper per step but needs a dt 10–1000× smaller to stay stable. The
 Karma spiral runs stably with SICMD at dt = 3.5 on 150², as reported in the
 thesis.
 
+### 3-D
+
+Pass three grids: `cj.Simulation([gx, gy, gz], model, dt, method=...)`. CMD is
+eq. (16) of the 2018 IJMSSC paper. SICMD uses Douglas–Gunn by default. Each
+sweep solves all `Np²` lines of one direction in a single batched call. CPU
+float64 timings in ms per step (Karma, nc = 4, Douglas):
+
+| Np³ | CMD | dense | lu | banded | bicgstab |
+|---|---|---|---|---|---|
+| 32³ | 1.0 | 1.2 | 1.5 | 1.3 | 1.9 |
+| 72³ | 6.9 | 10.5 | 31.4 | 17.6 | 13.8 |
+| 152³ | 117 | 184 | 321 | 249 | 210 |
+
+### Rotational anisotropy and irregular geometry (`cmdjax.anisotropic`)
+
+`AnisotropicCMD` implements Sec. 3.3–3.4 of the IJMSSC paper. The diffusion
+tensor (eq. 17) has fibres rotating linearly with z by `delta_theta_deg`. The
+tissue is embedded in the box with a phase field φ
+(`cylinder_phase_field`), and the solved equation is
+`E_t = (1/φ) ∇·(φ D ∇E) + f/τ_E` (eq. 22), which imposes no-flux on the tissue
+surface without writing eq. (20) per subdomain. All derivatives, including
+`E_xy = Dx(Dy E)`, are windowed multidomain products. The expansion is eq. (23)
+plus the term `φ_z D_t E_z`, which is zero for the paper's cylinder but needed
+for general shapes. Time stepping is explicit (CMD) because the mixed terms
+rule out ADI. Points with φ < 0.005 are frozen.
+
+```python
+from cmdjax.anisotropic import AnisotropicCMD, cylinder_phase_field
+sim = AnisotropicCMD([gx, gy, gz], model, 0.01, d_par=1.171, d_perp=0.29, d_trans=0.29,
+                     delta_theta_deg=120, phi=phi)   # phi on the interior grid
+```
+
+The paper does not list D∥, D⊥1 and D⊥2. The example uses D⊥ = D∥/4, which you
+should replace with your values.
+
+### Anatomy from NIfTI segmentations, rule-based fibres (`nifti`, `fibres`, `TensorCMD`)
+
+MRI/CT label volumes can be used as the phase field, with LDRB fibres
+(Bayer et al. 2012) giving a full, spatially varying diffusion tensor.
+
+```python
+from cmdjax import nifti, fibres
+from cmdjax.tensor_cmd import TensorCMD
+
+seg = nifti.load_segmentation("heart.nii.gz", scale=2.5)    # file units -> model units
+# labels: 1 LV pool, 2 RV pool, 3 LV myo, 4 RV myo, 5 base (example numbering)
+F = fibres.ldrb_from_labels(seg.labels, myo=[3, 4], lv=1, rv=2, base=5,
+                            spacing=seg.spacing, alpha_endo=60, alpha_epi=-60,
+                            beta_endo=0, beta_epi=0)
+grids = nifti.grids_for_mask(F.region, seg.spacing, nc=4, h=2.5, width=5.0)
+phi = nifti.phase_field_on_grid(F.region, seg.spacing, grids, width=5.0)
+D = fibres.tensor_on_grid(fibres.fibre_tensor(F.f, F.s, F.n, 1.171, 0.29, 0.29),
+                          F.region, seg.spacing, grids)
+sim = TensorCMD(grids, model, dt, D, phi=phi)   # check dt against sim.max_stable_dt()
+```
+
+* **Phase field**: signed distance to the mask surface
+  (`distance_transform_edt`, voxel size respected, lightly smoothed),
+  interpolated onto the Chebyshev nodes, then `phi = (1 - tanh(d/w))/2`.
+  The box is the bounding box plus about 3 w. Work is in the voxel frame
+  (x = index × spacing); `Segmentation.to_world` maps back with the affine.
+  Keep w well below the thinnest wall (e.g. the RV free wall).
+* **Fibres** (`fibres.ldrb`): four Laplace solves on the myocardium voxels
+  (transmural from LV endo, RV endo, epi; apex to base), Bayer's frames and
+  bislerp. Base from a label (`base=`) or an apex→base vector
+  (`long_axis=`). `rv=None` gives the single-wall rule (one ventricle, slab,
+  cylinder shell). The transmural blend interpolates the angles linearly by
+  default (`transmural="linear"`). The paper's `transmural="bayer"` bislerps
+  rotated frames, which jumps when α_endo − α_epi > 90°. The default angles
+  are Bayer's (α 40/−50, β −65/25). Large volumes use CG for the Laplace
+  solves (faster if `pyamg` is installed). Ventricles only; atria need
+  different rules.
+* **Tensor**: `D = D_f ffᵀ + D_s ssᵀ + D_n nnᵀ`, extended outside the tissue by
+  nearest value, smoothed, and interpolated component-wise (no fibre sign
+  ambiguity).
+* **`TensorCMD`**: explicit CMD for `(1/φ) ∇·(φ D(x) ∇E)` with all mixed terms,
+  in flux form (6 windowed D1 products per step, no derivatives of D). The
+  box faces get `n·D∇E = 0`. It reduces to `AnisotropicCMD` away from the
+  faces. Karma fronts need a grid spacing of about 3 model units or less.
+
+`examples/karma_3d_nifti.py` runs the whole pipeline on a NIfTI file (or on
+a synthetic biventricular geometry written to NIfTI when no file is given).
+
 ### Precision
 
 `import cmdjax` enables float64, which spectral accuracy needs. Set
@@ -98,7 +184,17 @@ have weak fp64 throughput.
   ventricular model.
 * `examples/karma_2d_spiral.py`: spiral-wave initiation by the broken-front
   protocol of the 2018 paper, Sec. 7.1.
-* `examples/benchmark_solvers.py`: per-step timing of every back-end.
+* `examples/karma_2d_animation.py`: animation (MP4 via ffmpeg, or GIF) of the
+  spiral simulation; `--show-n` adds a panel for the gate variable n.
+* `examples/karma_3d_scroll.py`: 3-D scroll wave (broken front, optional
+  `--twist`) with SICMD + Douglas ADI or CMD. Saves z slices and an x-z slice.
+* `examples/karma_3d_anisotropic.py`: the cylindrical slab with 120° fibre
+  rotation from the IJMSSC paper (CMD, phase field). Saves E = 1.2 level curves
+  on the bottom, middle and top planes.
+* `examples/karma_3d_nifti.py`: NIfTI segmentation → phase field + LDRB
+  fibres → Karma with `TensorCMD` (needs `pip install -e .[nifti]`).
+* `examples/benchmark_solvers.py`: per-step timing of every back-end, with
+  `--dim 3` for 3-D.
 
 ## Layout
 
@@ -107,13 +203,19 @@ cmdjax/chebyshev.py     Lobatto points, D1, D2
 cmdjax/multidomain.py   overlapping grid, windowed D2hat, no-flux elimination, interpolation
 cmdjax/solvers.py       linear-solver back-ends
 cmdjax/models.py        Karma, minimal ventricular (Bueno-Orovio 2008)
-cmdjax/integrators.py   CMD, SICMD (1-D), SICMD-ADI (PR / LOD)
+cmdjax/integrators.py   CMD, SICMD (1-D), SICMD-ADI (PR / Douglas / LOD), 1-D to 3-D
+cmdjax/anisotropic.py   3-D CMD with rotational anisotropy and a phase field
+cmdjax/tensor_cmd.py    3-D CMD with a full spatially varying tensor D(x) and a phase field
+cmdjax/nifti.py         NIfTI masks -> signed distance -> phase field on the Chebyshev grid
+cmdjax/fibres.py        rule-based (LDRB) fibres and diffusion tensors
 ```
 
 ## Assumptions to check against the Fortran code
 
 * The ADI variant: the thesis cites LeVeque (2007) without specifying one.
-  Both PR and LOD are provided.
+  PR, Douglas–Gunn and LOD are provided.
+* The anisotropic diffusivities, and the phase-field profile (a tanh of the
+  distance to the cylinder wall, about 2 grid spacings wide).
 * The minimal ventricular parameters are the EPI set of Bueno-Orovio et al.
   (2008), with `u_so = 0.55` and `u_s = 1.15`.
 * Look-up tables are not used, because evaluating `tanh`/`exp` directly is
