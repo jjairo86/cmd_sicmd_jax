@@ -1,0 +1,112 @@
+% ======================================================================
+\section{Examples, tests and open points}
+
+\begin{frame}{The whole anatomical pipeline (\file{karma\_3d\_nifti.py})}
+\centering
+\begin{tikzpicture}[node distance=4mm and 5mm, every node/.style={font=\scriptsize}]
+  \node[box=OIpurple, text width=1.9cm] (a) {NIfTI labels\\ (or synthetic\\ ventricles)};
+  \node[box=OIpurple, right=of a, text width=1.9cm] (b) {LDRB fibres\\ 4 Laplace solves};
+  \node[box=OIpurple, right=of b, text width=1.9cm] (c) {$D = \sum D_k\,kk^{\mathsf{T}}$\\ to Cheb.\ nodes};
+  \node[box=OIblue, below=of b, text width=1.9cm] (d) {mask $\to d \to\varphi$\\ on Cheb.\ nodes};
+  \node[box=OIverm, right=of c, text width=1.9cm] (e) {\code{TensorCMD}\\ $\dt$ by power it.};
+  \node[box=OIgreen, right=of e, text width=1.6cm] (f) {Karma,\\ apex stimulus};
+  \node[box=OIorange, below=of f, text width=1.9cm] (g) {PNG slices,\\ MP4 (PyVista),\\ XDMF/HDF5};
+  \draw[flow] (a) -- (b); \draw[flow] (b) -- (c); \draw[flow] (c) -- (e); \draw[flow] (e) -- (f); \draw[flow] (f) -- (g);
+  \draw[flow] (a) |- (d); \draw[flow] (d) -| (e);
+\end{tikzpicture}
+
+\vspace{3mm}
+\begin{itemize}\small
+  \item Defaults: \code{--scale 2.5} (a $\sim100$\,mm heart $\approx$ the paper's 250-unit cylinder), $h=2.5$, $w=2h$, $\alpha=\pm60^\circ$, $\beta=0$, $D_s=D_n=D_f/4$.
+  \item Karma fronts need a grid spacing of about 3 model units or less.
+  \item \file{karma\_3d\_nifti\_video.py} simulates once to \code{.npz}; \code{--render-only} re-renders.
+\end{itemize}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Examples shipped with the package}
+\small
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{@{}p{4.4cm}p{9.6cm}@{}}
+\toprule
+\file{karma\_1d.py} & 1-D convergence study of Tables 4.3--4.10 (error eq.~4.10 vs a fine CMD reference); \code{--model mv}\\
+\file{karma\_2d\_spiral.py} & spiral by the broken-front protocol (2018 paper, Sec.~7.1)\\
+\file{karma\_2d\_animation.py} & MP4/GIF of the spiral; \code{--show-n} adds the gate\\
+\file{karma\_3d\_scroll.py} & scroll wave, optional \code{--twist}; SICMD-Douglas or CMD\\
+\file{karma\_3d\_anisotropic.py} & cylindrical slab with $120^\circ$ rotation, phase field (IJMSSC)\\
+\file{karma\_3d\_nifti.py} & NIfTI $\to\varphi$ + LDRB $\to$ \code{TensorCMD}\\
+\file{karma\_3d\_nifti\_video.py} & orbiting-camera video, cut-away, XDMF output\\
+\file{karma\_2d\_bidomain(\_animation).py} & bidomain spiral, Clerc ratios, \code{--disc}, \code{--bath}, \code{--compare-mono}\\
+\file{karma\_3d\_bidomain\_nifti\_video.py} & NIfTI + LDRB + \code{Bidomain}, $V$ and $\phi_e$ side by side\\
+\file{benchmark\_bidomain.py} & ms/step and GMRES iterations, box / bath / insulated\\
+\file{benchmark\_solvers.py} & timing of every back-end, \code{--dim 3}\\
+\bottomrule
+\end{tabular}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{What the test suite checks (51 test functions)}
+\footnotesize
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{itemize}
+  \item \file{chebyshev}: points; exact on polynomials; rows annihilate constants.
+  \item \file{multidomain}: layout; $\Dhat$ matrix $=$ windowed kernel; bandwidth; spectral accuracy on a Neumann mode; extension enforces no-flux; interpolation.
+  \item \file{integrators}: heat 1/2/3-D; back-ends agree; \alert{PR and Douglas are second order}; 3-D default is Douglas, PR rejected; Karma CMD $\approx$ SICMD (1-D, 3-D); MV propagates.
+  \item \file{anisotropic}: isotropic limit $=$ Laplacian; rotating tensor on a smooth mode; cylinder phase field.
+\end{itemize}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{itemize}
+  \item \file{tensor\_cmd}: component formats; constant isotropic tensor; matches \code{AnisotropicCMD} away from faces; \alert{manufactured variable full tensor}; phase-field conservation and stability.
+  \item \file{fibres}: quaternion round trip; bislerp endpoints and axis symmetry; single-wall helix angle; Bayer blend is quadratic; \code{frame\_angles} inverts \code{orient}; synthetic ventricles; 5-label scheme with base label.
+  \item \file{nifti}: round trip and scale; signed distance of a ball; phase field from NIfTI.
+  \item \file{export}: tissue-only cells; principal direction; XDMF round trip.
+  \item \file{bidomain}: 7 tests, see the bidomain section.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Assumptions to check against the Fortran code}
+\begin{enumerate}
+  \item The ADI variant: the thesis cites LeVeque (2007) without naming one $\Rightarrow$ PR, Douglas--Gunn and LOD are all provided.
+  \item The anisotropic diffusivities and the phase-field profile ($\tanh$ of the distance to the wall, $\approx2$ grid spacings wide).
+  \item The minimal ventricular parameters: EPI set of Bueno-Orovio et al.\ (2008) with $u_{so}=0.55$, $u_s=1.15$.
+  \item No look-up tables: \code{tanh}/\code{exp} directly (cheaper on GPU).
+  \item LDRB transmural rule: \code{linear} by default, differs from the paper's \code{bayer} inside the wall.
+  \item Bidomain: insulated phase-field tissue needs a stronger preconditioner (Schwarz on the windows or AMG).
+\end{enumerate}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Summary}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{block}{Numerics}
+\begin{itemize}
+  \item Overlapping Chebyshev windows: local spectral accuracy, $\rho\sim h^{-2}$.
+  \item No-flux by elimination $\Rightarrow$ banded $\Dhat$, real non-positive spectrum.
+  \item CMD: $\dt\le2/(\gamma\rho)$; SICMD + PR/Douglas: limited only by the reaction.
+  \item Phase field + flux form: arbitrary anatomy and full $D(\symbf{x})$.
+  \item Bidomain: rank-one gauge, decoupled/coupled IMEX, FDM-preconditioned GMRES.
+\end{itemize}
+\end{block}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{exampleblock}{Implementation}
+\begin{itemize}
+  \item Gather + small GEMM instead of sparse matrices.
+  \item Factor once, solve all lines in one batched call.
+  \item Pure jitted step in \code{fori\_loop}; same code on CPU/GPU/TPU.
+  \item LDRB fibres, NIfTI geometry, ParaView output.
+\end{itemize}
+\end{exampleblock}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[standout]
+  Questions?
+\end{frame}

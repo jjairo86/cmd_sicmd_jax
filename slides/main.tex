@@ -1,0 +1,31 @@
+\documentclass[11pt, aspectratio=169]{beamer}
+\input{preamble}
+
+\title{\texttt{cmdjax}: Chebyshev multidomain CMD/SICMD solvers in JAX}
+\subtitle{How the implementation works, from Lobatto points to bidomain hearts on a GPU}
+\author{Jairo Rodríguez-Padilla}
+\date{Implementation walkthrough}
+\institute{Pseudospectral numerical methods for reaction--diffusion systems}
+
+\begin{document}
+
+\maketitle
+
+\input{sec/00_intro}
+\input{sec/01_chebyshev}
+\input{sec/02_multidomain}
+\input{sec/03_matrixfree}
+\input{sec/04_timestepping}
+\input{sec/05_solvers}
+\input{sec/06_jax}
+
+\input{sec/08_phasefield}
+\input{sec/09_anisotropy}
+\input{sec/10_tensor}
+\input{sec/11_nifti}
+\input{sec/12_ldrb}
+\input{sec/15_bidomain}
+\input{sec/13_export}
+\input{sec/14_results}
+
+\end{document}

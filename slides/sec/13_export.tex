@@ -1,0 +1,59 @@
+% ======================================================================
+\section{Export: tissue-only XDMF + HDF5}
+
+\begin{frame}{\code{tissue\_hex\_mesh}: keep only cells inside the tissue}
+\begin{columns}[c]
+\begin{column}{0.48\textwidth}
+\centering
+\begin{tikzpicture}[scale=0.42]
+  \foreach \i in {0,...,9} \foreach \j in {0,...,8} {
+    \pgfmathsetmacro{\m}{(0.5*(1-tanh((sqrt((\i+0.5-5)^2+(\j+0.5-4.2)^2)-3.4)/0.8)))}
+    \pgfmathparse{\m>=0.5 ? 1 : 0}
+    \ifnum\pgfmathresult=1
+      \onslide<2->{\fill[OIgreen!45] (\i,\j) rectangle ++(1,1);}
+    \fi
+  }
+  \draw[ink!25] (0,0) grid (10,9);
+  \draw[OIblue, very thick, dashed] (5,4.2) circle (3.4);
+  \onslide<3->{\node[pt=OIverm, minimum size=4pt] at (2,2) {};}
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.5\textwidth}
+\begin{itemize}
+  \item Cells of the rectilinear (boundary-inclusive) Chebyshev grid.
+  \item<2-> Keep a hexahedron if the mean of $\varphi$ over its 8 corners is $\ge0.5$ (\textcolor{OIgreen}{green}).
+  \item<3-> \code{np.unique} of the corner indices: used nodes and their renumbering; a grid field on the mesh is \code{u.ravel()[node\_index]}.
+  \item<4-> VTK/XDMF hexahedron node order.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{File layout and use in ParaView}
+\begin{columns}[c]
+\begin{column}{0.5\textwidth}
+\centering
+\begin{tikzpicture}[every node/.style={font=\footnotesize\ttfamily, anchor=west}, x=1cm, y=0.55cm]
+  \node at (0,0) {heart.h5};
+  \node at (0.4,-1) {/mesh/points \quad (n,3)};
+  \node at (0.4,-2) {/mesh/hexahedra (m,8)};
+  \node at (0.4,-3) {/static/phi, fibre, D};
+  \node at (0.4,-4) {/E/000000};
+  \node at (0.4,-5) {/E/000001 \dots};
+  \draw[ink!50] (0.25,-0.5) -- (0.25,-5);
+  \foreach \y in {-1,...,-5} \draw[ink!50] (0.25,\y) -- (0.4,\y);
+  \node[text=OIblue] at (0,-6.6) {heart.xdmf};
+  \node[text=OIblue] at (0.4,-7.6) {temporal collection $\to$ refs};
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{itemize}
+  \item Mesh written once; every time step of the collection refers to it.
+  \item Static fields: $\varphi$, fibre direction (principal eigenvector of $D$), the 6 components of $D$.
+  \item Open with the \emph{Xdmf3 Reader}; Glyph / Stream Tracer for fibres.
+  \item \code{--xdmf-world}: scanner coordinates via the NIfTI affine, to overlay the images.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}

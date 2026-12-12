@@ -1,0 +1,178 @@
+% ======================================================================
+\section{JAX design}
+
+\begin{frame}{Two worlds: host set-up, device time loop}
+\centering
+\begin{tikzpicture}[node distance=5mm and 8mm, every node/.style={font=\scriptsize}]
+  \node[box=OIpurple, text width=3.9cm] (np) {\textbf{NumPy / SciPy (host, float64)}\\ Lobatto, $\Done$, $\Dtwo$, $P$, $\Dhat$;
+     $A^{-1}$, LU, band factors; EDT, LDRB};
+  \node[box=OIblue, right=1.9cm of np, text width=3.6cm] (jx) {\textbf{JAX (device)}\\ windowed $D1$/$D2$ kernels,\\ batched solves, kinetics};
+  \draw[flow] (np) -- node[above] {\code{jnp.asarray}} node[below] {once} (jx);
+  \onslide<2->{
+  \node[box=OIgreen, right=1.2cm of jx, text width=2.6cm] (xla) {\textbf{XLA}\\ fusion, cuBLAS,\\ CPU / GPU / TPU};
+  \draw[flow] (jx) -- node[above] {\code{jit}} (xla);}
+  \onslide<3->{
+  \node[box=OIorange, below=8mm of jx, text width=3.6cm] (out) {\textbf{host}: snapshots every \code{save\_every}; plots, XDMF};
+  \draw[flow] (xla) |- node[near start, right] {\code{np.asarray}} (out);}
+\end{tikzpicture}
+
+\vspace{5mm}
+\begin{itemize}
+  \item<4-> Everything computed once lives on the host; the device sees constants and one compiled step.
+  \item<4-> Host $\leftrightarrow$ device traffic only at snapshot times.
+\end{itemize}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}[fragile]{A step is a pure function; the loop is compiled}
+\begin{lstlisting}
+self.step = jax.jit(self._step)                    # state -> state
+
+@partial(jax.jit, static_argnums=(0, 2))
+def advance(self, state, n_steps):
+    return jax.lax.fori_loop(0, n_steps, lambda i, s: self._step(s), state)
+
+def run(self, state, t_end, save_every=None):
+    chunk = max(1, int(round(save_every / self.dt)))
+    while done < n_total:
+        k = min(chunk, n_total - done)
+        state = self.advance(state, k)             # one device call per chunk
+        snaps.append((done * self.dt, state))
+\end{lstlisting}
+\begin{itemize}
+  \item \code{self} is static: grid constants and factors are compile-time constants.
+  \item<2-> \code{n\_steps} static: one compilation per chunk length (usually two: the chunk and the remainder).
+  \item<3-> The state is a tuple (a pytree): \code{(E, n)} for Karma, \code{(u, v, w, s)} for MV.
+\end{itemize}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Dataflow of one 2-D SICMD-PR step}
+\centering
+\begin{tikzpicture}[node distance=4mm and 7mm, every node/.style={font=\scriptsize}]
+  \node[box=ink] (s) {$(V,n)$};
+  \node[box=OIgreen, right=of s] (r) {kinetics\\$f/\tau_E,\ g$};
+  \node[box=OIblue, below=of r] (dy) {$\Dhat_y V$\\GEMM};
+  \node[box=OIorange, right=of dy] (sx) {solve $x$\\$n_y$ lines};
+  \node[box=OIblue, right=of sx] (dx) {$\Dhat_x V^*$\\GEMM};
+  \node[box=OIorange, right=of dx] (sy) {solve $y$\\$n_x$ lines};
+  \node[box=OIgreen, above=of sy] (g) {$n + \dt\,g$};
+  \node[box=ink, right=of sy] (o) {$(V,n)^{+}$};
+  \draw[flow] (s) -- (r);
+  \draw[flow] (s) |- (dy);
+  \draw[flow] (r) -| (sx);
+  \draw[flow] (dy) -- (sx);
+  \draw[flow] (sx) -- (dx);
+  \draw[flow] (dx) -- (sy);
+  \draw[flow] (r) -- (g);
+  \draw[flow] (r.north) to[bend left=12] (sy.north west);
+  \draw[flow] (sy) -- (o);
+  \draw[flow] (g) -| (o);
+\end{tikzpicture}
+
+\vspace{4mm}
+\begin{itemize}
+  \item \textcolor{OIgreen}{Green}: element-wise, fused by XLA into a few kernels (no look-up tables: \code{tanh}/\code{exp} are cheaper than gathers on a GPU).
+  \item \textcolor{OIblue}{Blue}/\textcolor{OIorange}{orange}: GEMMs; all the heavy work is BLAS-3.
+\end{itemize}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Precision and devices}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{block}{float64 by default}
+\code{import cmdjax} calls\\ \code{jax.config.update("jax\_enable\_x64", True)}.
+\begin{itemize}
+  \item Roundoff in $\Dhat$ scales like $\rho\,\varepsilon$: $10^{-12}$ in float64 becomes $\sim10^{-3}$ in float32 on fine grids.
+  \item \code{CMDJAX\_X64=0} keeps float32 (consumer GPUs have weak fp64).
+\end{itemize}
+\end{block}
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{exampleblock}{Device agnostic}
+\begin{itemize}
+  \item Same scripts on CPU / GPU / TPU.
+  \item \code{pip install -e .[cuda]} for NVIDIA (CUDA 12).
+  \item No custom kernels: only \code{take}, \code{matmul}, \code{scan}, element-wise.
+\end{itemize}
+\end{exampleblock}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ======================================================================
+\section{Reaction models}
+
+\begin{frame}{The model protocol and the Karma model}
+A model is any object with \code{diffusion}, \code{reaction(state) -> tuple}, \code{names}.
+\pause
+\[
+  \tau_E\,\partial_t E = -E + \big(E^* - n^M\big)\,h(E),\qquad h(E)=\tfrac12\big(1-\tanh(E-E_h)\big)E^2,
+\]
+\[
+  \tau_n\,\partial_t n = R(n)\,s(E) - \big(1-s(E)\big)\,n,\qquad R(n)=\frac{1-(1-e^{-Re})\,n}{1-e^{-Re}} .
+\]
+\pause
+\begin{columns}[c]
+\begin{column}{0.48\textwidth}
+\begin{itemize}
+  \item Defaults: thesis Table~4.1 ($\tau_E=2.5$, $\tau_n=200$, $\gamma=1.171$, $E_h=1.75$, $E_n=1$, $E^*=1.5414$, $Re=0.8$, $M=4$).
+\end{itemize}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{itemize}
+  \item $s(E)=\Theta(E-E_n)$ or the smooth $\tfrac12(1+\tanh k(E-E_n))$ (eq.~4.11), \code{sigmoid\_k=10}.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Why smooth the Heaviside?}
+\begin{columns}[c]
+\begin{column}{0.55\textwidth}
+\begin{tikzpicture}
+\begin{axis}[width=\linewidth, height=5cm, xmin=0, xmax=2, ymin=-0.1, ymax=1.1, xlabel={$E$}, ylabel={$s(E)$},
+  grid=major, legend pos=south east, samples=300]
+  \addplot[OIverm, very thick, dashed, domain=0:2, samples=400] {x>=1 ? 1 : 0}; \addlegendentry{Heaviside}
+  \addplot[OIblue, very thick, domain=0:2] {0.5*(1+tanh(10*(x-1)))}; \addlegendentry{$k=10$}
+  \addplot[OIgreen, very thick, dotted, domain=0:2] {0.5*(1+tanh(4*(x-1)))}; \addlegendentry{$k=4$}
+\end{axis}
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.43\textwidth}
+\begin{itemize}
+  \item Spectral derivatives of a function with a jump in its kinetics produce Gibbs oscillations around the gate threshold.
+  \item A smooth switch keeps the solution smooth enough for the high-order local interpolants.
+  \item The NIfTI example uses \code{sigmoid\_k=None} with the paper's modified parameter set.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Minimal ventricular model (Bueno-Orovio, Cherry \& Fenton 2008)}
+\begin{columns}[c]
+\begin{column}{0.56\textwidth}
+\[
+  \partial_t u = \nabla\!\cdot(\tilde D\nabla u) - (J_{fi}+J_{so}+J_{si})
+\]
+\vspace{-5mm}
+\begin{align*}
+  J_{fi} &= -v\,H(u-\theta_v)(u-\theta_v)(u_u-u)/\tau_{fi}\\
+  J_{so} &= \frac{(u-u_o)(1-H(u-\theta_w))}{\tau_o} + \frac{H(u-\theta_w)}{\tau_{so}}\\
+  J_{si} &= -H(u-\theta_w)\,w\,s/\tau_{si}
+\end{align*}
+plus gating ODEs for $v,w,s$.
+\end{column}
+\begin{column}{0.42\textwidth}
+\begin{itemize}
+  \item EPI parameter set, with $u_{so}=0.55$ and $u_s=1.15$ as in the thesis (Sec.~4.3).
+  \item \code{diffusion = 1} on $[0,200]$.
+  \item Implemented as plain \code{jnp.where}/\code{tanh} expressions: one fused kernel.
+  \item \code{examples/karma\_1d.py --model mv} runs the 1-D convergence study.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}

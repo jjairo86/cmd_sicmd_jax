@@ -1,0 +1,558 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm,bm,mathtools}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{lemma}{Lemma}
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}
+
+\newcommand{\dd}{\,\mathrm{d}}
+\newcommand{\si}{\bm{\sigma}_i}
+\newcommand{\se}{\bm{\sigma}_e}
+\newcommand{\sbath}{\bm{\sigma}_b}
+\newcommand{\Sig}{\mathbf{S}}
+\newcommand{\ue}{u_e}
+\newcommand{\Dh}{\widehat{D}_1}
+\newcommand{\Dz}{D_{1,0}}
+\newcommand{\Li}{\mathcal{L}_i}
+\newcommand{\Ae}{\mathcal{A}}
+\newcommand{\one}{\mathbf{1}}
+
+\title{The bidomain equations on the Chebyshev multidomain grid:\\
+phase-field formulation, time stepping and preconditioned solvers}
+\author{Notes for \texttt{cmdjax.bidomain}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We extend the Chebyshev multidomain (CMD/SICMD) solvers of the monodomain
+reaction--diffusion model to the full bidomain equations with general
+intra- and extracellular conductivity tensors (e.g.\ from rule-based fibres),
+on irregular tissue embedded in a box by a phase field. We derive the
+diffuse-domain form of the equations for an insulated tissue and for a tissue
+immersed in a conducting bath, fix the gauge of the extracellular potential
+by a rank-one augmentation, discretise in flux form with windowed multidomain
+derivatives, and propose two time integrators: a decoupled semi-implicit
+scheme (the default) and a fully coupled backward-Euler scheme. The linear
+systems are solved matrix-free by GMRES preconditioned with the fast
+diagonalisation of the constant-coefficient operator, which reduces to small
+dense GEMMs and is therefore well suited to GPUs. Stability, conservation and
+the exact reduction to the monodomain model for equal anisotropy ratios are
+proved for the continuous or idealised discrete operators and verified
+numerically.
+\end{abstract}
+
+\tableofcontents
+
+%======================================================================
+\section{The model}
+%======================================================================
+
+Let $\Omega_H\subset\mathbb{R}^d$ ($d=2,3$) be the tissue. The bidomain model
+(Tung 1978; see Sundnes et al.\ 2006, Ch.~2) for the intracellular and
+extracellular potentials $\phi_i,\phi_e$, the transmembrane potential
+$V=\phi_i-\phi_e$ and gating variables $\bm w$ reads
+\begin{align}
+  \chi\Big(C_m\frac{\partial V}{\partial t}+I_{\rm ion}(V,\bm w)\Big)
+     &= \nabla\cdot(\bm\Sigma_i\nabla\phi_i) + I_{\rm stim}, \label{eq:bd1}\\
+  \chi\Big(C_m\frac{\partial V}{\partial t}+I_{\rm ion}(V,\bm w)\Big)
+     &= -\nabla\cdot(\bm\Sigma_e\nabla\phi_e), \label{eq:bd2}\\
+  \frac{\partial\bm w}{\partial t} &= \bm g(V,\bm w), \label{eq:bd3}
+\end{align}
+with $\chi$ the surface-to-volume ratio, $C_m$ the membrane capacitance and
+$\bm\Sigma_{i,e}(\bm x)$ symmetric positive definite conductivity tensors.
+Subtracting \eqref{eq:bd2} from \eqref{eq:bd1} and writing $\phi_i=V+\phi_e$
+gives the \emph{parabolic--elliptic} form. We divide by $\chi C_m$ and
+write $\si=\bm\Sigma_i/(\chi C_m)$, $\se=\bm\Sigma_e/(\chi C_m)$ (units of a
+diffusivity, as \texttt{model.diffusion} in the monodomain code) and
+$\ue=\phi_e$:
+\begin{align}
+  \frac{\partial V}{\partial t} &= \nabla\cdot\big(\si\nabla(V+\ue)\big) + R_V(V,\bm w),
+  \label{eq:par}\\
+  0 &= \nabla\cdot(\si\nabla V) + \nabla\cdot\big((\si+\se)\nabla\ue\big),
+  \label{eq:ell}
+\end{align}
+where $R_V=-I_{\rm ion}/C_m$ is the reaction of the kinetic model (for the
+Karma model, $R_V=f(E,n)/\tau_E$ and the potentials are dimensionless).
+
+\paragraph{Boundary conditions.} For an insulated tissue no current leaves
+either domain:
+$\bm n\cdot\si\nabla\phi_i=\bm n\cdot\se\nabla\phi_e=0$ on $\partial\Omega_H$, i.e.
+\begin{equation}
+  \bm n\cdot\si\nabla(V+\ue)=0,\qquad \bm n\cdot\se\nabla\ue=0 .\label{eq:bc}
+\end{equation}
+If the tissue is immersed in a conducting bath $\Omega_B$ with conductivity
+$\sbath$, the intracellular condition is unchanged, and $\ue$ and its normal
+current are continuous across $\partial\Omega_H$, with
+$\nabla\cdot(\sbath\nabla\ue)=0$ in $\Omega_B$.
+
+\paragraph{Gauge.} With pure Neumann conditions, \eqref{eq:ell} determines $\ue$
+only up to a constant, and has a solution only if the right-hand side has zero
+mean, which holds because
+$\int_{\Omega_H}\nabla\cdot(\si\nabla V)=\int_{\partial\Omega_H}\bm n\cdot\si\nabla V$
+and the boundary conditions make the total current vanish. Any fixed value of
+the constant (a reference electrode) is a valid gauge; only $V$ and
+differences of $\ue$ are physical.
+
+\paragraph{Equal anisotropy ratios.} If $\se=\lambda\si$ with a constant
+$\lambda>0$, \eqref{eq:ell} gives $\nabla\cdot(\si\nabla((1+\lambda)\ue+V))=0$,
+so $\ue=-V/(1+\lambda)+c$ and \eqref{eq:par} becomes the monodomain equation
+with $\bm D=\frac{\lambda}{1+\lambda}\si=\si\se(\si+\se)^{-1}$. This is the
+classical reduction and the first test of the implementation.
+
+%======================================================================
+\section{Phase-field (diffuse-domain) formulation}
+%======================================================================
+
+As in the monodomain code (Fenton et al.\ 2005; Rodríguez-Padilla \&
+Olmos-Liceaga 2018), we embed $\Omega_H$ in a box $B$ and replace its
+indicator by a smooth phase field $\phi(\bm x)\in[0,1]$,
+$\phi=\tfrac12\big(1-\tanh(d(\bm x)/w)\big)$ with $d$ the signed distance to
+$\partial\Omega_H$ (\texttt{cmdjax.nifti}). The diffuse-domain approach
+(Li, Lowengrub, Rätz \& Voigt 2009) multiplies each conservation law by $\phi$
+and uses $\nabla\phi\to-\bm n\,\delta_{\partial\Omega_H}$ as $w\to0$.
+
+\paragraph{Intracellular domain.} The weak form of
+$\nabla\cdot(\si\nabla\phi_i)=\chi(\dots)$ with the no-flux condition is
+$\int_{\Omega_H}\si\nabla\phi_i\cdot\nabla\psi=-\int_{\Omega_H}\chi(\dots)\psi$ for all $\psi$.
+Replacing $\int_{\Omega_H}$ by $\int_B\phi$ gives the strong form
+$\nabla\cdot(\phi\si\nabla\phi_i)=\phi\chi(\dots)$ on $B$; its formal
+asymptotics as $w\to0$ recover \eqref{eq:bc}. Hence
+\begin{equation}
+  \phi\,\frac{\partial V}{\partial t} = \nabla\cdot\big(\phi\si\nabla(V+\ue)\big)+\phi R_V .
+  \label{eq:par-pf}
+\end{equation}
+Dividing by $\phi$ gives exactly the operator
+$(1/\phi)\nabla\cdot(\phi\bm D\nabla\cdot)$ of \texttt{TensorCMD}, with
+$\bm D=\si$ and the additional source $(1/\phi)\nabla\cdot(\phi\si\nabla\ue)$.
+
+\paragraph{Elliptic equation.} Adding the two current-conservation laws (one
+weighted by $\phi$, the bath one by $1-\phi$) yields, on the whole box,
+\begin{equation}
+  \nabla\cdot(\Sig\nabla\ue)=-\nabla\cdot(\phi\si\nabla V),\qquad
+  \Sig=\phi(\si+\se)+(1-\phi)\sbath,\qquad
+  \bm n\cdot\Sig\nabla\ue=0 \text{ on }\partial B . \label{eq:ell-pf}
+\end{equation}
+\begin{itemize}
+\item \emph{Bath} ($\sbath$ the physical bath conductivity): \eqref{eq:ell-pf}
+  is the diffuse-domain form of the tissue--bath problem; as $w\to0$ it gives
+  continuity of $\ue$ and of the normal current across $\partial\Omega_H$ and
+  $\bm n\cdot\si\nabla\phi_i=0$.
+\item \emph{Insulated tissue} ($\sbath=\varepsilon\,\bar\sigma$, with
+  $\bar\sigma$ the mean diagonal of $\si+\se$ and $\varepsilon\ll1$,
+  default $10^{-3}$): the outside region carries a negligible current, so
+  \eqref{eq:bc} holds up to $O(\varepsilon)$; the regularisation only makes
+  $\Sig$ positive definite on all of $B$. Numerically, the solution in the
+  tissue changes by $1.4\times10^{-4}$ (relative) between $\varepsilon=10^{-3}$
+  and $10^{-4}$ and by $1.2\times10^{-3}$ for $\varepsilon=10^{-2}$.
+\end{itemize}
+Points with $\phi<\phi_{\min}=0.005$ carry no $V$ dynamics (they are frozen,
+as in the monodomain code), but they \emph{are} part of the elliptic problem.
+
+\paragraph{Box faces.} On $\partial B$ we impose $\bm n\cdot\bm K\nabla u=0$ for
+both potentials ($\bm K=\phi\si$ or $\Sig$), which is the natural condition of
+the flux form. For a tissue strictly inside the box, $\phi\approx0$ there and
+the condition is immaterial for $V$; for the bath it is an insulated tank.
+
+%======================================================================
+\section{Space discretisation}
+%======================================================================
+
+\subsection{Grid and one-dimensional operators}
+Each direction carries the overlapping multidomain grid of the thesis
+(Sec.~4.2.1): $n_i$ subintervals with $n_c$ Chebyshev--Lobatto points,
+consecutive windows overlapping in two points, $N_p=(n_c-2)n_i+2$ points.
+The unknowns are the $N=N_p-2$ interior values. Two first-derivative
+operators are used, both evaluated window by window (a batched product of the
+$(n_i,n_c)$ windowed field with one $n_c\times(n_c-2)$ matrix):
+\begin{itemize}
+\item $\Dh$: derivative at the interior points of interior data, with the two
+  end values reconstructed from the Neumann rows of $D_1$ (eq.~(4.6)).
+  Used for gradients.
+\item $\Dz$ (written $D_1^0$ in the code comments): derivative at the interior points of a flux whose two end values
+  are set to zero. Used for divergences, it imposes zero normal flux on the
+  box faces.
+\end{itemize}
+
+\subsection{Flux form}
+For a tensor field $\bm K$ sampled at the nodes, define
+\begin{equation}
+  \mathcal{A}_{\bm K}\,u=\sum_{a=1}^{d}\Dz^{(a)}\Big(\sum_{b=1}^d K_{ab}\,\Dh^{(b)}u\Big),
+  \label{eq:flux}
+\end{equation}
+which needs $d$ gradients and $d$ divergences (no derivatives of $\bm K$, so
+$\bm K$ may come from smoothed fibre data). With
+$\bm K_i=\phi\si$, $\bm K_S=\Sig$ and $\Li u=\phi^{-1}\mathcal A_{\bm K_i}u$
+(masked), the semi-discrete system is
+\begin{align}
+  \dot V &= \Li(V+\ue)+R_V(V,\bm w), \qquad \dot{\bm w}=\bm g(V,\bm w), \label{eq:sd-par}\\
+  \mathcal A_{\bm K_S}\ue &= -\mathcal A_{\bm K_i}V . \label{eq:sd-ell}
+\end{align}
+
+\begin{proposition}[discrete equal-anisotropy reduction]\label{prop:eq}
+Without a phase field ($\phi\equiv1$), if $\se=\lambda\si$ pointwise then
+$\mathcal A_{\bm K_S}=(1+\lambda)\mathcal A_{\bm K_i}$ exactly, the solution
+of \eqref{eq:sd-ell} is $\ue=-V/(1+\lambda)+c\one$, and \eqref{eq:sd-par}
+coincides with the \texttt{TensorCMD} discretisation of the monodomain model
+with $\bm D=\frac{\lambda}{1+\lambda}\si$.
+\end{proposition}
+\begin{proof}
+$\mathcal A_{\bm K}$ is linear in $\bm K$ and $\Dh\one=0$.
+\end{proof}
+
+\paragraph{Discrete null space and compatibility.} $\mathcal A_{\bm K}\one=0$
+because $\Dh\one=0$, so \eqref{eq:sd-ell} is singular like its continuous
+counterpart. The discrete right-hand side, however, is compatible (orthogonal
+to the left null vector of $\mathcal A_{\bm K_S}$) only up to discretisation
+error, because the collocation operator is not symmetric and its left null
+vector is not the quadrature weight vector. The gauge fixing below absorbs
+this defect into the constant mode.
+
+\subsection{Gauge fixing by rank-one augmentation}
+Let $\bm w$ be a weight vector with $\bm w^\top\one=1$ (default: the
+$\phi$-weighted nodal mean over the tissue) and $c>0$. We solve
+\begin{equation}
+  \Ae\,u:=\mathcal A_{\bm K_S}u+c\,(\bm w^\top u)\,\one=b. \label{eq:aug}
+\end{equation}
+\begin{lemma}
+If $\ker\mathcal A_{\bm K_S}=\mathrm{span}\{\one\}$ and $\one\notin\mathrm{range}\,\mathcal A_{\bm K_S}$,
+then $\Ae$ is non-singular. Write $b=b_r+\beta\one$ with $b_r\in\mathrm{range}\,\mathcal A_{\bm K_S}$.
+Then the solution satisfies $\mathcal A_{\bm K_S}u=b_r$ and $\bm w^\top u=\beta/c$.
+\end{lemma}
+\begin{proof}
+If $\Ae u=0$ then $\mathcal A_{\bm K_S}u=-c(\bm w^\top u)\one$. Since $\one$ is not in
+the range, both sides vanish, so $u=\alpha\one$ and $c\alpha\bm w^\top\one=0$,
+so $\alpha=0$. The second statement follows by projecting
+$\mathcal A_{\bm K_S}u+c(\bm w^\top u)\one=b_r+\beta\one$ onto the direct sum
+$\mathrm{range}\oplus\mathrm{span}\{\one\}$.
+\end{proof}
+For a compatible $b$ the solution is the one with $\bm w^\top u=0$; for a
+slightly incompatible one, the defect $\beta$ is removed along the constants,
+and we subtract $\bm w^\top u$ afterwards. The implementation reports the
+residual ``up to a constant'' and the size of $\beta$ separately
+(\texttt{elliptic\_residual}, \texttt{compatibility\_defect}). We take $c$
+equal to the magnitude of the first non-zero eigenvalue of the
+constant-coefficient operator, so that the constant mode is scaled like the
+smoothest physical mode.
+
+%======================================================================
+\section{Time discretisation}
+%======================================================================
+
+Let $\Delta t$ be the step and $R^n=R_V(V^n,\bm w^n)$. The gating variables are
+always advanced by explicit Euler,
+$\bm w^{n+1}=\bm w^n+\Delta t\,\bm g(V^n,\bm w^n)$, as in CMD/SICMD.
+
+\subsection{Decoupled semi-implicit scheme (default)}
+The two equations are solved one after the other (block Gauss--Seidel in time;
+Sundnes et al.\ 2006, Ch.~4):
+\begin{align}
+  \Ae\,\ue^{n} &= -\mathcal A_{\bm K_i}V^n, \label{eq:dec1}\\
+  (I-\Delta t\,\Li)\,V^{n+1} &= V^n+\Delta t\,\Li\ue^{n}+\Delta t\,R^n
+     \qquad(\texttt{parabolic="implicit"}),\label{eq:dec2}\\
+  V^{n+1} &= V^n+\Delta t\big(\Li(V^n+\ue^n)+R^n\big)
+     \qquad(\texttt{parabolic="explicit"}).\label{eq:dec3}
+\end{align}
+Equation \eqref{eq:dec2} is the bidomain analogue of SICMD (thesis eq.~(4.7)):
+diffusion implicit, reaction explicit, plus the lagged extracellular source.
+Because $\si$ is a full, variable tensor (and $\phi$ varies), ADI does not
+apply and the parabolic system is solved by preconditioned GMRES. In practice
+this costs 3--6 iterations, because $I-\Delta t\Li$ is close to the identity
+plus a constant-coefficient operator.
+
+\subsection{Coupled backward Euler}
+Both fields are implicit and the reaction is explicit:
+\begin{equation}
+  \begin{pmatrix} I-\Delta t\Li & -\Delta t\Li\\ \mathcal A_{\bm K_i} & \Ae\end{pmatrix}
+  \begin{pmatrix} V^{n+1}\\ \ue^{n+1}\end{pmatrix}
+  =\begin{pmatrix} V^n+\Delta t R^n\\ 0\end{pmatrix}. \label{eq:cpl}
+\end{equation}
+This removes the $O(\Delta t)$ lag of $\ue$ in \eqref{eq:dec2}, at the price of
+one GMRES solve of twice the size. Both schemes are first order in time and
+differ by $O(\Delta t)$; the test suite checks that the difference halves with
+$\Delta t$.
+
+\subsection{Why not Strang splitting?}
+Godunov or Strang splitting of reaction and diffusion (Sundnes et al.\ 2005)
+is an equally valid choice and is second order with Strang if the diffusion
+step is Crank--Nicolson and the elliptic solve is repeated at the half step.
+We follow the IMEX structure of SICMD because (i) it is the scheme analysed
+and benchmarked in the thesis, (ii) it needs one elliptic solve per step,
+and (iii) the dominant error of cardiac simulations at the step sizes allowed
+by the Karma or minimal models is the reaction, which is explicit in both
+cases. A Strang variant can be added on top of the same operators.
+
+\subsection{Stability}
+For the analysis, consider the diffusion part only and an idealised discrete
+setting in which $\bm B_i=-\Li$ and $\bm B_S=-\mathcal A_{\bm K_S}$ (restricted to
+mean-zero functions) are symmetric positive semidefinite in a common inner
+product, with $\bm B_S\succeq\bm B_i$ (true for the continuous operators with
+$\phi\equiv1$, since $\Sig-\si=\se+(1-\phi)\sbath\succeq0$, and for Galerkin
+discretisations). Eliminating $\ue=-\bm B_S^{-1}\bm B_i V$ gives the
+effective operator $-\bm M$ with
+\[
+  \bm M=\bm B_i-\bm B_i\bm B_S^{-1}\bm B_i,\qquad 0\preceq\bm M\preceq\bm B_i,
+\]
+because $\bm B_i\bm B_S^{-1}\bm B_i\preceq\bm B_i$ is equivalent to
+$\bm B_i^{1/2}\bm B_S^{-1}\bm B_i^{1/2}\preceq I$, which follows from
+$\bm B_S\succeq\bm B_i$.
+
+\begin{proposition}\label{prop:stab}
+(a) The explicit scheme \eqref{eq:dec3} is stable if
+$\Delta t\le 2/\rho(\bm B_i)$, the stability limit of the monodomain CMD
+scheme with $\bm D=\si$.
+(b) The decoupled implicit scheme \eqref{eq:dec2} is unconditionally stable:
+its amplification matrix
+$\bm G=(I+\Delta t\bm B_i)^{-1}(I+\Delta t\bm B_i\bm B_S^{-1}\bm B_i)$ has
+$\|\bm G\|_{\bm P}\le1$ in the norm induced by $\bm P=I+\Delta t\bm B_i$.
+(c) Coupled backward Euler is unconditionally stable and L-stable:
+$\bm G=(I+\Delta t\bm M)^{-1}$.
+\end{proposition}
+\begin{proof}
+(a) The explicit amplification matrix is $I-\Delta t\bm M$ and
+$\rho(\bm M)\le\rho(\bm B_i)$.
+(b) With $\bm Q=I+\Delta t\bm B_i\bm B_S^{-1}\bm B_i$ we have $I\preceq\bm Q\preceq\bm P$;
+$\bm G=\bm P^{-1}\bm Q$ is $\bm P$-self-adjoint, and its eigenvalues
+$\mu=x^\top\bm Qx/x^\top\bm Px$ lie in $(0,1]$.
+(c) Eliminate $\ue^{n+1}$ from \eqref{eq:cpl}.
+\end{proof}
+\begin{remark}
+In (b) the high-frequency modes are damped only to the factor
+$\mu\to\sigma_i/(\sigma_i+\sigma_e)$ (in the equal-anisotropy case), not to
+zero: the decoupled scheme is A-stable but not L-stable. This is harmless
+for smooth solutions and is the price of lagging $\ue$; the coupled scheme
+has no such limit.
+The collocation operators are not exactly symmetric, so
+Proposition~\ref{prop:stab} is a guide rather than a theorem for the code;
+\texttt{Bidomain.max\_stable\_dt} estimates $2/\rho(\Li)$ by power iteration,
+and the tests run the implicit schemes stably at $20\times$ that value.
+With the reaction explicit, the step is ultimately limited by the stiffness
+of the kinetics, as in SICMD (e.g.\ $\Delta t\lesssim\tau_E$ for Karma).
+\end{remark}
+
+\paragraph{Conservation.} With $R_V=0$, \eqref{eq:par-pf} gives
+$\frac{\dd}{\dd t}\int_B\phi V=0$ for both no-flux and bath problems. The flux
+form inherits this up to quadrature error; the tests check it to $5\times10^{-3}$
+with the trapezoidal rule on the nodes, the same bound used for
+\texttt{TensorCMD}.
+
+%======================================================================
+\section{Linear solvers and preconditioning}
+%======================================================================
+
+\subsection{Krylov method}
+The collocation operator \eqref{eq:flux} is not symmetric (the
+multidomain $D_1$ matrices are not skew-adjoint in any simple inner product),
+so CG is not applicable even though the continuous operator is self-adjoint.
+We use restarted GMRES (\texttt{jax.scipy.sparse.linalg.gmres},
+\texttt{solve\_method="incremental"}, which stops as soon as the tolerance is
+met; the ``batched'' variant always performs the full restart cycle and was
+several times slower here), with relative tolerance $10^{-8}$, restart 60, and
+a warm start from the previous $\ue$ (or $V$). Each matrix--vector product is
+$2d$ windowed batched GEMMs.
+
+\subsection{Fast diagonalisation preconditioner}
+For a constant, diagonal tensor $\bm K=\mathrm{diag}(k_1,\dots,k_d)$, the operator
+\eqref{eq:flux} is a Kronecker sum, $\mathcal A=\bigoplus_a k_a G_a$ with
+$G_a=\Dz^{(a)}\Dh^{(a)}$ the $N_a\times N_a$ one-dimensional flux operator.
+With the eigen-decompositions $G_a=V_a\Lambda_aV_a^{-1}$ (computed once,
+$O(N_a^3)$), the exact inverse is (Lynch, Rice \& Thomas 1964)
+\begin{equation}
+  \mathcal A^{-1}r=(V_1\otimes\cdots\otimes V_d)\,
+  \big[\textstyle\sum_a k_a\lambda^{(a)}_{j_a}\big]^{-1}\odot
+  (V_1^{-1}\otimes\cdots\otimes V_d^{-1})\,r, \label{eq:fdm}
+\end{equation}
+i.e.\ $2d$ dense GEMMs along the axes and one pointwise division. Notes:
+\begin{itemize}
+\item The spectrum of $G_a$ has one zero eigenvalue (the constants), and the
+  rest have negative real parts. For $n_c\gtrsim7$ a few eigenvalues come in
+  complex-conjugate pairs, so the transforms are done in complex arithmetic
+  and the real part is returned. Using instead the eigenbasis of $\widehat D_2$
+  (one $D_2$ per window, thesis eq.~(4.7); real spectrum,
+  $\mathrm{cond}(V)<3$) is only spectrally equivalent to the flux operator and
+  needed 13--57 GMRES iterations against 2 for the exact basis, so the flux basis is the default (\texttt{fdm\_basis}).
+\item The zero mode is replaced by the gauge constant $c$, consistent with \eqref{eq:aug}.
+\item For variable or rotated tensors we take $k_a$ as the tissue mean of
+  $K_{aa}$ (off-diagonal terms are ignored).
+\item \texttt{precond="scaled"} uses $S^{-1/2}\mathcal A^{-1}S^{-1/2}$ with $S$ the
+  local scalar conductivity relative to its mean; this is the standard
+  diagonal scaling for a smoothly varying coefficient.
+\item Parabolic system: the inverse of $I-\Delta t\sum_ak_aG_a$ (same eigenbasis).
+\item Coupled system: in the eigenbasis the constant-coefficient version of
+  \eqref{eq:cpl} is a $2\times2$ system per mode,
+  $\begin{psmallmatrix}1-\Delta t\mu_i&-\Delta t\mu_i\\ \mu_i&\mu_S\end{psmallmatrix}$
+  with $\mu_{i,S}=\sum_ak^{i,S}_a\lambda^{(a)}$, which is inverted in closed
+  form. The block preconditioner therefore costs the same as two scalar ones.
+\end{itemize}
+
+\subsection{Measured iteration counts}
+GMRES iterations (relative tolerance $10^{-8}$, cold start) on
+$[0,60]^2$, $n_i=20$, $n_c=6$ ($N=80^2$), fibres at $30^\circ$ with
+$\si=\mathrm{diag}(1,0.1)$, $\se=\mathrm{diag}(0.6,0.3)$ in the fibre frame,
+and a Gaussian $V$:
+
+\begin{center}
+\begin{tabular}{lrrrrr}
+\toprule
+case & none & FDM & scaled FDM & parabolic & coupled\\
+\midrule
+box (no phase field)         & 777   & 17  & 17  & 4 & 14\\
+disc in bath, $\sbath=0.5$    & 948   & 18  & 20  & 4 & 17\\
+insulated disc, $\varepsilon=10^{-3}$ & $>2000$ & 266 & 180 & 4 & 206\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+With straight fibres along an axis (diagonal tensor, no phase field) the
+preconditioner is exact and GMRES converges in 2 iterations.
+
+\paragraph{Cost per step.} \texttt{examples/benchmark\_bidomain.py}, Karma,
+$[0,120]^2$, $n_i=60$, $n_c=4$ ($122^2$ nodes), Clerc conductivities with fibres
+at $17^\circ$, $\Delta t=0.25$, a propagating front as the state, 4-core CPU,
+float64. Iterations are for one cold elliptic (decoupled) or coupled solve.
+\begin{center}
+\begin{tabular}{llrrr}
+\toprule
+geometry & scheme & ms/step & its (FDM) & its (scaled)\\
+\midrule
+box               & decoupled, explicit $V$ & 19.5 & 11 & 11\\
+box               & decoupled, implicit $V$ & 31.9 & 11 & 11\\
+box               & coupled                 & 32.0 & 10 & 10\\
+disc in bath ($\sbath=2$) & decoupled, explicit $V$ & 71.5 & 17 & 25\\
+disc in bath      & decoupled, implicit $V$ & 88.2 & 17 & 25\\
+disc in bath      & coupled                 & 45.9 & 17 & 17\\
+insulated disc    & decoupled, explicit $V$ & 466 & 223 & 191\\
+insulated disc    & decoupled, implicit $V$ & 459 & 222 & 192\\
+insulated disc    & coupled                 & 276 & 194 & 194\\
+\bottomrule
+\end{tabular}
+\end{center}
+For comparison, monodomain SICMD with Peaceman--Rachford on a $152^2$ grid
+costs about 1 ms per step on the same machine (README), so in the box the
+bidomain step costs roughly what one expects from 10--20 extra
+fast-diagonalisation applications. Two observations: the scaling only helps
+in the high-contrast insulated case, so it is the default only there
+(\texttt{precond=None}); and with a phase field the coupled scheme is
+\emph{cheaper} per step than the decoupled one, because the coupled
+preconditioner treats the two fields together and one warm-started solve
+replaces two.
+
+\paragraph{Limitation: insulated phase-field tissue.} The elliptic operator
+with $\Sig=\phi(\si+\se)+\varepsilon(1-\phi)\bar\sigma$ has a coefficient
+contrast of $1/\varepsilon$ across the diffuse interface, which the
+constant-coefficient preconditioner does not see. Warm starting halves the
+count (about 80 iterations per step in a running simulation), but this case is
+still 5--20 times more expensive per step than the box or bath cases. Things
+we tried that did \emph{not} help: other scalings
+($S^{-1}\mathcal A^{-1}$, $\mathcal A^{-1}S^{-1}$, floors on $S$), and a
+coarse-space correction with the exterior indicator or blockwise piecewise
+constants (inside/outside per block). Raising $\varepsilon$ to $3\times10^{-2}$
+halves the iterations at a 0.3\% change of $\ue$ in the tissue. The natural
+next step is a two-level overlapping Schwarz (restricted additive Schwarz)
+preconditioner whose subdomains are the multidomain windows with local dense
+solves, or algebraic multigrid on the assembled sparse operator, which is
+banded with half-bandwidth $n_c-2$ per direction.
+
+%======================================================================
+\section{Implementation notes (JAX, GPU)}
+%======================================================================
+\begin{itemize}
+\item \textbf{Matrix-free and batched.} Every operator is a composition of
+  windowed GEMMs (gather the $(n_i,n_c)$ windows, multiply by a small dense
+  matrix) and pointwise products with the precomputed fields
+  $\phi\si$, $\Sig$ ($d(d+1)/2$ components each). Nothing is assembled; memory
+  is $O(N^d)$ for the fields plus $O(N_a^2)$ for the 1-D eigenbases.
+\item \textbf{Fast diagonalisation} is GEMM-bound: for $N^3=150^3$ it is six
+  $150\times150$ by $150\times22\,500$ products, which a GPU does in well under
+  a millisecond in float32.
+\item \textbf{Compilation.} The whole step (elliptic GMRES, parabolic GMRES,
+  reaction, gates) is one \texttt{jax.jit}; \texttt{advance} wraps it in a
+  \texttt{lax.fori\_loop}, so the host is not involved between steps. GMRES
+  uses \texttt{lax.while\_loop}, so iteration counts may vary per step.
+\item \textbf{Warm starts.} $\ue$ is carried as the last element of the state
+  tuple, $(V,\bm w,\ue)$, so the previous solution seeds the next solve and
+  the solver needs only to resolve the change.
+\item \textbf{Precision.} The fast diagonalisation with complex eigenvectors
+  and the GMRES tolerance of $10^{-8}$ assume float64 (the package default).
+  In float32 use \texttt{tol}$\approx10^{-5}$ and \texttt{fdm\_basis="d2"}
+  (real, better conditioned eigenvectors).
+\item \textbf{Fibres.} For anatomical models, build both tensors from the
+  same LDRB frame,
+  \texttt{fibres.fibre\_tensor(f,s,n,$\sigma_{i,f},\sigma_{i,s},\sigma_{i,n}$)} and
+  the same with the extracellular values, then \texttt{tensor\_on\_grid}, exactly
+  as for \texttt{TensorCMD}.
+\end{itemize}
+
+%======================================================================
+\section{Verification}
+%======================================================================
+\texttt{tests/test\_bidomain.py} checks:
+\begin{enumerate}
+\item tensor input formats (scalar, $d\times d$, components; constant or fields);
+\item the 1-D spectra used by the preconditioner (one zero mode, negative real parts);
+\item exactness of the fast diagonalisation on a constant diagonal problem
+  ($\le3$ GMRES iterations for the elliptic, parabolic and coupled systems);
+\item the Krylov elliptic solution against a dense solve of the
+  gauge-augmented system with variable rotated tensors and a phase field
+  (relative difference $<10^{-7}$), and the gauge $\bm w^\top\ue=0$;
+\item Proposition~\ref{prop:eq} in 3-D with a variable full tensor:
+  $\ue=-V/(1+\lambda)$ and agreement with \texttt{TensorCMD} after 20 steps
+  to $10^{-8}$;
+\item stability at $20\times$ the explicit limit and conservation of
+  $\int\phi V$ for the decoupled and coupled schemes on a phase-field disc;
+\item first-order agreement of the decoupled and coupled schemes as
+  $\Delta t\to0$;
+\item a Karma run in a disc immersed in a bath (front propagates, residual $<10^{-6}$).
+\end{enumerate}
+The example \texttt{examples/karma\_2d\_bidomain.py} reproduces the broken-front
+spiral of the 2018 paper with Clerc conductivity ratios, and with
+\texttt{--compare-mono} shows the monodomain solution with the harmonic-mean
+tensor side by side (Figure~\ref{fig:spiral}). With unequal anisotropy
+ratios the two differ visibly where the front meets the box faces and in the
+position of the tip.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.92\textwidth]{karma_bidomain_spiral.png}
+\caption{Broken-front spiral, Karma model ($R_e=0.9$), $122^2$ nodes
+($n_i=60$, $n_c=4$), decoupled semi-implicit scheme with $\Delta t=0.25$,
+fibres along $x$, Clerc conductivities. Left: $V$; centre: $\ue$; right:
+monodomain with the harmonic-mean tensor. 4800 steps in 2 minutes on a
+4-core CPU.}\label{fig:spiral}
+\end{figure}
+
+%======================================================================
+\section*{References}
+\begin{itemize}\small
+\item L.~Tung, PhD thesis, MIT, 1978.
+\item J.~Sundnes, G.~T.~Lines, X.~Cai, B.~F.~Nielsen, K.-A.~Mardal, A.~Tveito,
+  \emph{Computing the Electrical Activity in the Heart}, Springer, 2006.
+\item J.~Sundnes, G.~T.~Lines, A.~Tveito, An operator splitting method for
+  solving the bidomain equations coupled to a volume conductor model for the
+  torso, \emph{Math.\ Biosci.} 194 (2005) 233--248.
+\item F.~H.~Fenton, E.~M.~Cherry, A.~Karma, W.-J.~Rappel, Modeling wave
+  propagation in realistic heart geometries using the phase-field method,
+  \emph{Chaos} 15 (2005) 013502.
+\item X.~Li, J.~Lowengrub, A.~Rätz, A.~Voigt, Solving PDEs in complex
+  geometries: a diffuse domain approach, \emph{Commun.\ Math.\ Sci.} 7 (2009) 81--107.
+\item R.~E.~Lynch, J.~R.~Rice, D.~H.~Thomas, Direct solution of partial
+  difference equations by tensor product methods, \emph{Numer.\ Math.} 6 (1964) 185--199.
+\item L.~Clerc, Directional differences of impulse spread in trabecular muscle
+  from mammalian heart, \emph{J.\ Physiol.} 255 (1976) 335--346.
+\item J.~D.~Bayer, R.~C.~Blake, G.~Plank, N.~A.~Trayanova, A novel rule-based
+  algorithm for assigning myocardial fiber orientation to computational heart
+  models, \emph{Ann.\ Biomed.\ Eng.} 40 (2012) 2243--2254.
+\item J.~Rodríguez-Padilla, PhD thesis (Ch.~4: CMD, SICMD).
+\item J.~Rodríguez-Padilla, D.~Olmos-Liceaga, \emph{Math.\ Comput.\ Simul.} (2018);
+  \emph{IJMSSC} 9(4) (2018) 1850025.
+\end{itemize}
+
+\end{document}

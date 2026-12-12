@@ -1,0 +1,131 @@
+% ---------------------------------------------------------------- packages
+\usepackage{fontspec}
+\usepackage{unicode-math}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds,decorations.pathreplacing,
+  shapes.geometric,shapes.misc,matrix,patterns,shadows,3d,overlay-beamer-styles}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepgfplotslibrary{fillbetween,groupplots}
+\usepackage{listings}
+\usepackage{animate}
+\setlength{\fboxrule}{1.2pt}
+
+% ---------------------------------------------------------------- Okabe--Ito
+\definecolor{OIorange}{HTML}{E69F00}
+\definecolor{OIsky}{HTML}{56B4E9}
+\definecolor{OIgreen}{HTML}{009E73}
+\definecolor{OIyellow}{HTML}{F0E442}
+\definecolor{OIblue}{HTML}{0072B2}
+\definecolor{OIverm}{HTML}{D55E00}
+\definecolor{OIpurple}{HTML}{CC79A7}
+\definecolor{OIblack}{HTML}{000000}
+\definecolor{ink}{HTML}{141414}
+\definecolor{night}{HTML}{14213D}
+\definecolor{paper}{HTML}{FFFFFF}
+\definecolor{mist}{HTML}{EEF2F7}
+\definecolor{grey60}{HTML}{666666}
+
+% ---------------------------------------------------------------- theme
+\usetheme[progressbar=frametitle, numbering=fraction, block=fill,
+  sectionpage=progressbar, titleformat section=regular]{metropolis}
+% fonts after the theme (metropolis would set Fira Sans Light)
+\setmainfont{Fira Sans}[
+  UprightFont = *-Book, ItalicFont = *-Book Italic,
+  BoldFont = *-SemiBold, BoldItalicFont = *-SemiBold Italic]
+\setsansfont{Fira Sans}[
+  UprightFont = *-Book, ItalicFont = *-Book Italic,
+  BoldFont = *-SemiBold, BoldItalicFont = *-SemiBold Italic]
+\setmonofont{Fira Mono}[Scale=0.95]
+\setmathfont{FiraMath-Regular.otf}
+\setbeamerfont{title}{size=\LARGE, series=\bfseries}
+\setbeamercolor{normal text}{fg=ink, bg=paper}
+\setbeamercolor{alerted text}{fg=OIverm}
+\setbeamercolor{example text}{fg=OIblue}
+\setbeamercolor{frametitle}{fg=white, bg=night}
+\setbeamercolor{progress bar}{fg=OIorange, bg=night!40}
+\setbeamercolor{title separator}{fg=OIorange}
+\setbeamercolor{progress bar in head/foot}{fg=OIorange, bg=night!20}
+\setbeamercolor{progress bar in section page}{fg=OIorange, bg=night!20}
+\setbeamercolor{block title}{fg=white, bg=OIblue}
+\setbeamercolor{block body}{fg=ink, bg=OIblue!8}
+\setbeamercolor{block title alerted}{fg=white, bg=OIverm}
+\setbeamercolor{block body alerted}{fg=ink, bg=OIverm!8}
+\setbeamercolor{block title example}{fg=white, bg=OIgreen}
+\setbeamercolor{block body example}{fg=ink, bg=OIgreen!8}
+\setbeamercolor{itemize item}{fg=OIorange}
+\setbeamercolor{itemize subitem}{fg=OIblue}
+\setbeamercolor{enumerate item}{fg=OIblue}
+\setbeamercolor{footline}{fg=grey60}
+\setbeamerfont{frametitle}{size=\large, series=\bfseries}
+\setbeamerfont{footnote}{size=\scriptsize}
+\setbeamertemplate{itemize item}{\raisebox{0.15ex}{\small$\blacktriangleright$}}
+\setbeamertemplate{itemize subitem}{\raisebox{0.15ex}{\scriptsize$\bullet$}}
+\setbeamersize{text margin left=0.9cm, text margin right=0.9cm}
+\setbeamercovered{invisible}
+
+% ---------------------------------------------------------------- tikz styles
+\tikzset{
+  >={Stealth[length=2.4mm]},
+  box/.style={draw=#1, fill=#1!12, very thick, rounded corners=3pt,
+    align=center, inner sep=5pt, font=\small},
+  box/.default=OIblue,
+  pt/.style={circle, fill=#1, inner sep=0pt, minimum size=5pt},
+  pt/.default=ink,
+  flow/.style={->, very thick, draw=ink!70},
+  lab/.style={font=\footnotesize, text=ink},
+  hl/.style={line width=2.2pt, draw=#1},
+}
+
+% ---------------------------------------------------------------- plots
+\pgfplotscreateplotcyclelist{okabeito}{
+  {OIblue, very thick, mark=*, mark size=1.6pt, solid},
+  {OIverm, very thick, mark=square*, mark size=1.6pt, dashed},
+  {OIgreen, very thick, mark=triangle*, mark size=2pt, dotted},
+  {OIpurple, very thick, mark=diamond*, mark size=2pt, dashdotted},
+  {OIorange, very thick, mark=pentagon*, mark size=2pt, densely dashed},
+  {OIsky, very thick, mark=o, mark size=2pt, solid},
+}
+\pgfplotsset{
+  every axis/.append style={
+    cycle list name=okabeito, tick label style={font=\scriptsize},
+    label style={font=\small}, legend style={font=\scriptsize, draw=none,
+    fill=white, fill opacity=0.85, text opacity=1},
+    axis line style={ink!70}, grid style={ink!12}, major grid style={ink!12}},
+  unbounded coords=jump,
+}
+
+% ---------------------------------------------------------------- code
+\lstdefinestyle{py}{
+  language=Python, basicstyle=\ttfamily\scriptsize, keywordstyle=\color{OIblue}\bfseries,
+  commentstyle=\color{grey60}\itshape, stringstyle=\color{OIgreen},
+  showstringspaces=false, columns=fullflexible, keepspaces=true,
+  backgroundcolor=\color{mist}, frame=single, rulecolor=\color{mist},
+  framesep=3pt, xleftmargin=4pt, xrightmargin=4pt, aboveskip=4pt, belowskip=2pt,
+  emph={jnp,jax,np,lax}, emphstyle=\color{OIverm},
+  literate={φ}{{$\varphi$}}1 {α}{{$\alpha$}}1 {β}{{$\beta$}}1 {ψ}{{$\psi$}}1,
+  moredelim=**[is][\color{OIverm}\bfseries]{@@}{@@},
+}
+\lstset{style=py}
+
+% ---------------------------------------------------------------- macros
+\newcommand{\Dhat}{\widehat{D}^{(2)}}
+\newcommand{\Done}{D^{(1)}}
+\newcommand{\Dtwo}{D^{(2)}}
+\newcommand{\Np}{N_p}
+\newcommand{\Ni}{N_i}
+\newcommand{\Nc}{N_c}
+\newcommand{\dt}{\Delta t}
+\newcommand{\R}{\mathbb{R}}
+\colorlet{codecol}{OIblue}\colorlet{filecol}{OIverm}
+\newcommand{\code}[1]{\texttt{\color{codecol}#1}}
+\newcommand{\file}[1]{\texttt{\color{filecol}#1}}
+\addtobeamertemplate{frametitle}{\colorlet{codecol}{OIsky}\colorlet{filecol}{OIorange}}{\colorlet{codecol}{OIblue}\colorlet{filecol}{OIverm}}
+\newcommand{\hlc}[2]{\textcolor{#1}{\textbf{#2}}}
+\newcommand{\takeaway}[1]{%
+  \par\vfill\centering
+  \fcolorbox{OIorange}{OIorange!15}{\parbox{0.9\linewidth}{\centering\small #1}}\par\vspace{1mm}}

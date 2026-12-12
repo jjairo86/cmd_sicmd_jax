@@ -18,9 +18,10 @@ from .models import Karma, MinimalVentricular  # noqa: E402
 from .multidomain import Grid1D, extend_all  # noqa: E402
 from .solvers import BACKENDS, make_solver  # noqa: E402
 from .tensor_cmd import TensorCMD  # noqa: E402
+from .bidomain import Bidomain  # noqa: E402
 from . import fibres, nifti  # noqa: E402,F401  (nibabel is only imported when reading files)
 
 __all__ = ["Grid1D", "Simulation", "Karma", "MinimalVentricular", "make_solver",
-           "BACKENDS", "lobatto_points", "diff_matrices", "extend_all", "TensorCMD",
+           "BACKENDS", "lobatto_points", "diff_matrices", "extend_all", "TensorCMD", "Bidomain",
            "fibres", "nifti"]
 __version__ = "0.1.0"

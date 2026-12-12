@@ -1,0 +1,80 @@
+% ======================================================================
+\section{Rotational anisotropy}
+
+\begin{frame}{Fibres rotating through the wall (IJMSSC 2018, eqs.~17--18)}
+\begin{columns}[c]
+\begin{column}{0.46\textwidth}
+\centering
+\begin{tikzpicture}[x={(1cm,0cm)}, y={(0.45cm,0.35cm)}, z={(0cm,1cm)}, scale=0.95]
+  \foreach \k in {0,...,4} {
+    \pgfmathsetmacro{\zz}{\k*0.95}
+    \pgfmathsetmacro{\th}{-60+\k*30}
+    \pgfmathtruncatemacro{\on}{\k+1}
+    \onslide<\on->{
+      \draw[fill=OIsky!15, draw=OIblue!60] (0,0,\zz) -- (3,0,\zz) -- (3,3,\zz) -- (0,3,\zz) -- cycle;
+      \foreach \dx in {-0.8,0,0.8} {
+        \draw[OIverm, very thick, -{Stealth[length=1.6mm]}]
+          ({1.5+\dx*sin(\th) - 0.75*cos(\th)}, {1.5-\dx*cos(\th) - 0.75*sin(\th)}, \zz) --
+          ({1.5+\dx*sin(\th) + 0.75*cos(\th)}, {1.5-\dx*cos(\th) + 0.75*sin(\th)}, \zz);
+      }
+      \node[anchor=west, font=\scriptsize] at (3.3,0,\zz) {$\theta=\pgfmathprintnumber{\th}^\circ$};
+    }
+  }
+  \draw[->, thick] (-0.4,0,0) -- (-0.4,0,4.2) node[left, font=\small] {$z$};
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.52\textwidth}
+\[
+  \theta(z) = -\tfrac{\Delta\theta}{2} + \frac{z-z_0}{S}\,\Delta\theta,\qquad \Delta\theta=120^\circ
+\]
+\[
+  D=\begin{pmatrix} D_{11}&D_{12}&0\\ D_{12}&D_{22}&0\\ 0&0&D_t\end{pmatrix}
+\]
+\vspace{-3mm}
+\begin{align*}
+  D_{11}&=D_p\cos^2\theta + D_n\sin^2\theta\\
+  D_{22}&=D_p\sin^2\theta + D_n\cos^2\theta\\
+  D_{12}&=(D_p-D_n)\cos\theta\sin\theta
+\end{align*}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Expanded operator used by \code{AnisotropicCMD}}
+Since $D=D(z)$ and $D_{13}=D_{23}=0$:
+\[
+\begin{aligned}
+  \nabla\!\cdot(\varphi D\nabla E) ={}&
+   \varphi_x(D_{11}E_x + D_{12}E_y) + \varphi_y(D_{12}E_x + D_{22}E_y) + \alert{\varphi_z D_t E_z}\\
+  &+ \varphi\,\big(D_{11}E_{xx} + 2D_{12}E_{xy} + D_{22}E_{yy} + D_tE_{zz}\big).
+\end{aligned}
+\]
+\pause
+\begin{itemize}
+  \item Eq.~(23) of the paper plus the $\varphi_zD_tE_z$ term: zero for the cylinder ($\varphi$ independent of $z$), needed for general shapes.
+  \item<3-> Every derivative is a windowed product: $E_x$ by \code{ops\_d1}, $E_{xx}$ by \code{ops}, and $E_{xy}=D_x(D_yE)$.
+  \item<4-> $\nabla\varphi$ is precomputed once with the same $D1$ kernels.
+  \item<5-> Mixed derivatives couple directions $\Rightarrow$ no ADI; time stepping is explicit (CMD), as in the paper.
+\end{itemize}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}[fragile]{\code{AnisotropicCMD.diffusion\_term}}
+\begin{lstlisting}
+def diffusion_term(self, e):
+    dx, dy, dz = self._d1;  d2x, d2y, d2z = self._d2
+    ex, ey, ez = dx(e, 0), dy(e, 1), dz(e, 2)
+    exy = dx(ey, 0)                                  # mixed derivative
+    px, py, pz = self.phi_grad                       # precomputed
+    d11, d22, d12, d33 = self.d11, self.d22, self.d12, self.d33   # (1, 1, nz)
+    div = (px * (d11 * ex + d12 * ey) + py * (d12 * ex + d22 * ey) + pz * d33 * ez
+           + self.phi * (d11 * d2x(e, 0) + 2.0 * d12 * exy + d22 * d2y(e, 1)
+                         + d33 * d2z(e, 2)))
+    return div * self.inv_phi
+
+def _step(self, state):
+    e_new = e + dt * self.mask * (self.diffusion_term(e) + rates[0])
+\end{lstlisting}
+{\small 7 windowed products per step (3 first, 1 mixed, 3 second derivatives). $D_{ij}(z)$ broadcasts as $(1,1,n_z)$.}
+\end{frame}

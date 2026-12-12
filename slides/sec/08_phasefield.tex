@@ -1,0 +1,76 @@
+% ======================================================================
+\section{Phase field: irregular tissue in a box}
+
+\begin{frame}{Embedding the tissue in the Chebyshev box}
+\begin{columns}[c]
+\begin{column}{0.46\textwidth}
+\centering
+\begin{tikzpicture}[scale=0.95]
+  \foreach \x in {0,0.25,...,5} \draw[ink!12] (\x,0) -- (\x,4);
+  \foreach \y in {0,0.25,...,4} \draw[ink!12] (0,\y) -- (5,\y);
+  \draw[ink!60, thick] (0,0) rectangle (5,4);
+  \def\blob{plot[smooth cycle, tension=0.8] coordinates {(1,1) (2.5,0.6) (4.2,1.1) (4.3,2.6) (3.2,3.4) (1.6,3.2) (0.8,2.2)}}
+  \onslide<2->{
+    \foreach \w/\o in {0.42/0.08,0.32/0.12,0.22/0.18,0.12/0.25} {
+      \draw[OIblue, line width=\w cm, opacity=\o, line join=round] \blob; }}
+  \fill[OIblue!55] \blob;
+  \node[white, font=\small\bfseries] at (2.6,2.1) {$\varphi\approx1$};
+  \node[font=\small] at (4.55,0.3) {$\varphi\approx0$};
+  \onslide<2->{\draw[<-, OIverm, thick] (4.35,2.0) -- (5.4,2.4) node[right, font=\small, text=OIverm, align=left] {interface\\ width $w$};}
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.52\textwidth}
+\begin{itemize}
+  \item The tensor-product grid stays a box; the anatomy is a smooth indicator $\varphi:\Omega_{\text{box}}\to[0,1]$ (Fenton et al.\ 2005).
+  \item<2-> Solve everywhere in the box
+  \[
+    \partial_t E = \frac{1}{\varphi}\nabla\!\cdot\!\big(\varphi D\nabla E\big) + \frac{f}{\tau_E}.
+  \]
+  \item<3-> Points with $\varphi<\varphi_{\min}=0.005$ are \alert{frozen}: \code{mask} multiplies every update, and $1/\varphi$ is $\code{mask}/\max(\varphi,\varphi_{\min})$.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Why it imposes no-flux on the tissue surface}
+\[
+  \frac{1}{\varphi}\nabla\!\cdot(\varphi D\nabla E)
+  = \nabla\!\cdot(D\nabla E) + \underbrace{\frac{\nabla\varphi}{\varphi}\cdot D\nabla E}_{\text{large in the interface}}
+\]
+\pause
+\begin{columns}[c]
+\begin{column}{0.5\textwidth}
+\begin{itemize}
+  \item $\nabla\varphi \approx -\frac{1}{2w}\operatorname{sech}^2(d/w)\,\symbf{n}$: of size $1/w$ and normal to the surface.
+  \item<3-> For a bounded right-hand side as $w\to0$, the normal flux $\symbf{n}\cdot D\nabla E$ must vanish across the interface.
+  \item<4-> Equivalently, integrate over the tissue: $\int\nabla\!\cdot(\varphi D\nabla E)=\oint\varphi\,\symbf{n}\cdot D\nabla E\to0$ since $\varphi\to0$ outside.
+\end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{tikzpicture}
+\begin{axis}[width=\linewidth, height=4.8cm, xmin=-4, xmax=4, ymin=-0.05, ymax=1.05, xlabel={$d/w$}, grid=major,
+  legend pos=north east, samples=200]
+  \addplot[OIblue, very thick, domain=-4:4] {0.5*(1-tanh(x))}; \addlegendentry{$\varphi$}
+  \addplot[OIverm, very thick, dashed, domain=-4:4] {0.5/cosh(x)^2}; \addlegendentry{$w|\nabla\varphi|$}
+  \addplot[OIgreen, thick, dotted, domain=-4:4] {0.005}; \addlegendentry{$\varphi_{\min}$}
+\end{axis}
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Profile and resolution}
+\[
+  \varphi = \tfrac12\big(1-\tanh(d/w)\big),\qquad d=\text{signed distance}\ (<0 \text{ inside}).
+\]
+\begin{itemize}
+  \item The $\tanh$ profile is the equilibrium of the phase-field equation of Fenton et al.\ (2005).
+  \item Cylinder: $d=r-R$ (\code{cylinder\_phase\_field}); anatomy: $d$ from a distance transform (Sec.~NIfTI).
+  \item<2-> $w\approx2$--$3$ grid spacings: the interface must be resolved by the local Chebyshev interpolants, otherwise
+    $\nabla\varphi$ is aliased.
+  \item<3-> $w$ must stay well below the thinnest wall (e.g.\ the RV free wall), or the tissue disappears into the interface.
+  \item<4-> Box margin $3w+h$: $\varphi(3w)=\tfrac12(1-\tanh3)\approx2.5\times10^{-3}<\varphi_{\min}$ at the faces.
+\end{itemize}
+\end{frame}

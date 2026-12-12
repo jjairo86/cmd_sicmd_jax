@@ -14,6 +14,7 @@ dependencies = ["jax>=0.4.30", "numpy", "scipy"]
 cuda = ["jax[cuda12]"]
 examples = ["matplotlib"]
 nifti = ["nibabel"]
+video = ["pyvista", "imageio", "imageio-ffmpeg", "h5py"]
 test = ["pytest"]
 
 [tool.setuptools]

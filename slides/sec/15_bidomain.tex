@@ -1,0 +1,457 @@
+% ======================================================================
+\section{The full bidomain model}
+
+\begin{frame}{From two current balances to the parabolic--elliptic form}
+Tung (1978): intra/extracellular potentials $\phi_i,\phi_e$, $V=\phi_i-\phi_e$, conductivities $\Sigma_{i,e}(\symbf{x})$ SPD:
+\[
+  \chi\big(C_m\partial_tV + I_{\text{ion}}\big) = \nabla\!\cdot(\Sigma_i\nabla\phi_i) + I_{\text{stim}}
+  = -\nabla\!\cdot(\Sigma_e\nabla\phi_e) .
+\]
+\pause
+Subtract, write $\phi_i=V+u_e$ and scale by $\chi C_m$: $\sigma_{i,e}=\Sigma_{i,e}/(\chi C_m)$ are \emph{diffusivities}, like \code{model.diffusion}:
+\[
+\boxed{\ \partial_t V = \nabla\!\cdot\!\big(\sigma_i\nabla(V+u_e)\big) + R_V(V,\symbf{w}),\qquad
+0 = \nabla\!\cdot(\sigma_i\nabla V) + \nabla\!\cdot\big((\sigma_i+\sigma_e)\nabla u_e\big)\ }
+\]
+\pause
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\small
+\begin{itemize}
+  \item Insulated tissue: $\symbf{n}\cdot\sigma_i\nabla(V{+}u_e)=0$, $\symbf{n}\cdot\sigma_e\nabla u_e=0$.
+  \item Gauge: $u_e$ is defined up to a constant; only $V$ and differences of $u_e$ are physical.
+\end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}\small
+\begin{exampleblock}{Equal anisotropy, $\sigma_e=\lambda\sigma_i$}
+$u_e=-V/(1+\lambda)+c$ $\Rightarrow$ monodomain with $D=\tfrac{\lambda}{1+\lambda}\sigma_i$. The first test of the code.
+\end{exampleblock}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Diffuse-domain form: one elliptic problem on the whole box}
+\begin{columns}[T]
+\begin{column}{0.42\textwidth}
+\vspace{6mm}
+\centering
+\begin{tikzpicture}[scale=0.85]
+  \only<1>{\fill[OIgreen!14] (0,0) rectangle (5,4);}
+  \only<2->{\fill[ink!4] (0,0) rectangle (5,4);}
+  \draw[ink!60, thick] (0,0) rectangle (5,4);
+  \def\blob{plot[smooth cycle, tension=0.8] coordinates {(1,1) (2.5,0.6) (4.2,1.1) (4.3,2.6) (3.2,3.4) (1.6,3.2) (0.8,2.2)}}
+  \foreach \w/\o in {0.42/0.08,0.32/0.12,0.22/0.18,0.12/0.25} {\draw[OIblue, line width=\w cm, opacity=\o, line join=round] \blob;}
+  \fill[OIblue!55] \blob;
+  \node[white, font=\footnotesize\bfseries, align=center] at (2.6,2.1) {$\varphi\approx1$\\$\sigma_i+\sigma_e$};
+  \only<1>{\node[OIgreen!60!black, font=\footnotesize] at (2.5,0.25) {bath $\sigma_b$};}
+  \only<2->{\node[ink!70, font=\footnotesize] at (2.5,0.25) {$\sigma_b=\varepsilon\bar\sigma$, $\varepsilon=10^{-3}$};}
+  \node[font=\scriptsize, ink!60] at (4.1,3.75) {$\symbf{n}\cdot S\nabla u_e=0$};
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.56\textwidth}
+\footnotesize
+Weight the tissue law by $\varphi$, the bath law by $1-\varphi$ (Li et al.\ 2009):
+\vspace{-1mm}
+\begin{align*}
+  \varphi\,\partial_tV &= \nabla\!\cdot(\varphi\sigma_i\nabla(V{+}u_e)) + \varphi R_V\\
+  \nabla\!\cdot(S\nabla u_e) &= -\nabla\!\cdot(\varphi\sigma_i\nabla V)\\
+  S&=\varphi(\sigma_i+\sigma_e)+(1-\varphi)\,\sigma_b
+\end{align*}
+\vspace{-6mm}
+\begin{itemize}
+  \item<1-> \textcolor{OIgreen!70!black}{\textbf{Bath}}: $w\to0$ gives continuity of $u_e$ and of the normal current.
+  \item<2-> \textbf{Insulated} (\code{sigma\_bath=None}): tiny $\sigma_b$ keeps $S$ SPD; $u_e$ changes by $1.4\times10^{-4}$ for $\varepsilon{=}10^{-3}\to10^{-4}$.
+  \item<3-> Frozen points ($\varphi<0.005$) have no $V$ dynamics but \alert{are} part of the elliptic problem.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Space discretisation: the flux form of \code{TensorCMD}, twice}
+\vspace{-2mm}
+For a sampled tensor field $K$:
+\[
+  \mathcal{A}_K\,u=\sum_{a=1}^{d}D_{1,0}^{(a)}\Big(\sum_{b=1}^{d}K_{ab}\,\widehat D_1^{(b)}u\Big)
+  \qquad\text{($d$ gradients + $d$ divergences, no derivatives of $K$)}
+\]
+\pause
+\[
+  \dot V = \mathcal L_i(V+u_e) + R_V,\qquad
+  \mathcal A_{S}\,u_e = -\mathcal A_{\varphi\sigma_i}V,\qquad
+  \mathcal L_i = \varphi^{-1}\mathcal A_{\varphi\sigma_i}\ \text{(masked)} .
+\]
+\pause
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\small
+\begin{itemize}
+  \item $\widehat D_1$: ends from the no-flux rows (\code{ops\_d1}).
+  \item $D_{1,0}$: flux ends zero, so $\symbf{n}\cdot K\nabla u=0$ on the box faces.
+  \item $\varphi\sigma_i$, $S$ precomputed, $d(d{+}1)/2$ components each.
+\end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{block}{Discrete reduction (exact)}
+$\varphi\equiv1$, $\sigma_e=\lambda\sigma_i$: \ $\mathcal A_S=(1{+}\lambda)\mathcal A_{\sigma_i}$, since $\mathcal A_K$ is linear in $K$ and $\widehat D_1\symbf 1=0$. Tested in 3-D against \code{TensorCMD} to $10^{-8}$.
+\end{block}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{The 1-D flux operator $D_{1,0}\widehat D_1$ vs $\Dhat$}
+\begin{columns}[c]
+\begin{column}{0.55\textwidth}
+\begin{tikzpicture}
+\begin{semilogyaxis}[width=\linewidth, height=5.8cm, xlabel={mode index $k$}, ylabel={$|\lambda_k|$},
+  grid=major, legend pos=south east, ymin=1e-3, ymax=10, xmin=0, xmax=40,
+  title={\small $[0,60]$, $\Ni=10$, $\Nc=6$ ($n=40$)}]
+  \addplot[ink!60, thick, dashed, no marks] table[x=k, y=exact] {data/spec_sorted6.dat}; \addlegendentry{$(k\pi/L)^2$}
+  \addplot+[OIblue, solid, mark=*, mark size=1.3pt] table[x=k, y=flux] {data/spec_sorted6.dat}; \addlegendentry{$D_{1,0}\widehat D_1$ (flux)}
+  \addplot+[OIverm, densely dashed, mark=square*, mark size=1.3pt] table[x=k, y=d2] {data/spec_sorted6.dat}; \addlegendentry{$\Dhat$}
+\end{semilogyaxis}
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.43\textwidth}\small
+\begin{itemize}
+  \item Both match the Neumann eigenvalues $(k\pi/L)^2$ for the low modes.
+  \item<2-> The flux operator stays \alert{below} the exact top of the spectrum: $\rho\approx1.93$ vs $5.58$ for $\Dhat$ here, so the explicit limit is about $3\times$ larger.
+  \item<3-> It is not symmetric and can have complex pairs (here one, $|\operatorname{Im}\lambda|\approx3\times10^{-4}$); its eigenvector matrix has $\kappa(V)\approx96$, vs $1.7$ for $\Dhat$.
+\end{itemize}
+\end{column}
+\end{columns}
+{\scriptsize Computed for this deck with \file{tools/gen\_bidomain.py} (NumPy transcription of \code{flux\_laplacian\_1d}).}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Null space, compatibility and the rank-one gauge}
+\begin{columns}[c]
+\begin{column}{0.56\textwidth}\small
+\begin{itemize}
+  \item $\mathcal A_S\symbf 1=0$ (pure Neumann). The collocation operator is not symmetric, so its \emph{left} null vector is not the quadrature weights: $b$ is compatible only up to discretisation error.
+  \item<2-> Solve the augmented system, $\symbf w^{\mathsf T}\symbf 1=1$ ($\varphi$-weighted tissue mean):
+  \[ \mathcal A\,u := \mathcal A_S u + c\,(\symbf w^{\mathsf T}u)\,\symbf 1 = b . \]
+  \item<3-> \textbf{Lemma.} If $\ker\mathcal A_S=\operatorname{span}\symbf1\not\subset\operatorname{range}\mathcal A_S$, then $\mathcal A$ is non-singular and, for $b=b_r+\beta\symbf 1$, \ $\mathcal A_Su=b_r$, \ $\symbf w^{\mathsf T}u=\beta/c$.
+  \item<4-> $c$ = magnitude of the first non-zero eigenvalue of the constant-coefficient operator; subtract $\symbf w^{\mathsf T}u$ afterwards.
+\end{itemize}
+\end{column}
+\begin{column}{0.42\textwidth}
+\centering
+\begin{tikzpicture}[scale=1.1]
+  \fill[OIsky!20] (-0.3,-0.6) -- (2.8,-0.6) -- (3.4,0.6) -- (0.3,0.6) -- cycle;
+  \node[OIblue, font=\scriptsize] at (2.6,-0.35) {range $\mathcal A_S$};
+  \draw[->, very thick, OIgreen] (1.2,0) -- (1.2,2.0) node[above, font=\scriptsize] {$\operatorname{span}\symbf 1$};
+  \onslide<3->{
+  \draw[->, very thick, ink] (0,0) -- (2.4,1.5) node[right, font=\small] {$b$};
+  \draw[->, very thick, OIblue] (0,0) -- (2.4,0.25) node[below right, font=\small] {$b_r$};
+  \draw[dashed, OIverm, thick] (2.4,0.25) -- (2.4,1.5) node[midway, right, font=\small, text=OIverm] {$\beta\symbf 1$};}
+\end{tikzpicture}
+
+\vspace{2mm}
+{\scriptsize The defect $\beta$ goes into the constant mode. Diagnostics: \code{elliptic\_residual} (up to a constant) and \code{compatibility\_defect}.}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Two time integrators (gates: explicit Euler in both)}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{block}{\texttt{scheme="decoupled"} (default)}
+\vspace{-3mm}
+\begin{align*}
+  \mathcal A\,u_e^n &= -\mathcal A_{\varphi\sigma_i}V^n\\
+  (I-\dt\mathcal L_i)V^{n+1} &= V^n + \dt\,\mathcal L_iu_e^n + \dt R^n
+\end{align*}
+\vspace{-5mm}
+
+{\small SICMD with a lagged extracellular source; \code{parabolic="explicit"} gives the CMD-like variant. No ADI: full variable tensor $\Rightarrow$ GMRES (3--6 its).}
+\end{block}
+\end{column}
+\pause
+\begin{column}{0.48\textwidth}
+\begin{block}{\texttt{scheme="coupled"}: backward Euler}
+\[
+  \begin{pmatrix} I-\dt\mathcal L_i & -\dt\mathcal L_i\\ \mathcal A_{\varphi\sigma_i} & \mathcal A\end{pmatrix}
+  \begin{pmatrix} V^{n+1}\\ u_e^{n+1}\end{pmatrix}
+  =\begin{pmatrix} V^n+\dt R^n\\ 0\end{pmatrix}
+\]
+{\small No $O(\dt)$ lag of $u_e$; one GMRES solve of twice the size.}
+\end{block}
+\end{column}
+\end{columns}
+\pause
+\vspace{2mm}
+\begin{itemize}\small
+  \item Both first order; they differ by $O(\dt)$ (test: the difference halves with $\dt$).
+  \item<4-> Why not Strang? The thesis analyses the IMEX SICMD; one elliptic solve per step; and at Karma/MV step sizes the dominant error is the explicit reaction anyway. A Strang variant can reuse the same operators.
+\end{itemize}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Stability (idealised symmetric setting)}
+$B_i=-\mathcal L_i$, $B_S=-\mathcal A_S$ on mean-zero functions, SPSD in a common inner product, $B_S\ge B_i$ in the Loewner order (true for the continuous operators: $S-\varphi\sigma_i\ge0$). Eliminating $u_e$:
+\[
+  M = B_i - B_iB_S^{-1}B_i,\qquad 0\le M\le B_i .
+\]
+\pause
+\begin{enumerate}
+  \item Explicit decoupled: $G=I-\dt M$, stable for $\dt\le2/\rho(B_i)$ \,(monodomain CMD limit with $D=\sigma_i$).
+  \item<3-> Decoupled implicit: $G=(I+\dt B_i)^{-1}(I+\dt B_iB_S^{-1}B_i)$, $P$-self-adjoint with eigenvalues in $(0,1]$: \alert{unconditionally stable}.
+  \item<4-> Coupled BE: $G=(I+\dt M)^{-1}$: unconditionally stable and L-stable.
+\end{enumerate}
+\onslide<5->{\small Collocation operators are not exactly symmetric, so this is a guide: \code{max\_stable\_dt} estimates $2/\rho(\mathcal L_i)$ by power iteration, and the tests run the implicit schemes at $20\times$ that.}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Amplification factors for one Fourier mode}
+\begin{columns}[c]
+\begin{column}{0.56\textwidth}
+\begin{tikzpicture}
+\begin{axis}[width=\linewidth, height=5.9cm, xmode=log, xmin=0.01, xmax=1000, ymin=-1.3, ymax=1.1,
+  xlabel={$z=\dt\,b_i$ \ ($b_i$: eigenvalue of $B_i$)}, ylabel={$G$}, grid=major, legend pos=south west,
+  samples=200, domain=0.01:1000, title={\small equal anisotropy, $\lambda=\sigma_e/\sigma_i=1.5$}]
+  \addplot[ink!40, thick, forget plot] {1};
+  \addplot[ink!40, thick, forget plot] {-1};
+  \addplot[OIverm, very thick, dashed, domain=0.01:6] {1-x*0.6}; \addlegendentry{explicit: $1-0.6z$}
+  \only<2->{\addplot[OIblue, very thick] {(1+x*0.4)/(1+x)}; \addlegendentry{decoupled implicit}}
+  \only<3->{\addplot[OIgreen, very thick, dotted] {1/(1+0.6*x)}; \addlegendentry{coupled BE}}
+  \only<2->{\addplot[OIblue!50, thin, forget plot] {0.4};
+    \node[OIblue, font=\scriptsize, anchor=south east] at (axis cs:900,0.42) {$\sigma_i/(\sigma_i+\sigma_e)=0.4$};}
+\end{axis}
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.42\textwidth}\small
+With $\sigma_e=\lambda\sigma_i$: $b_S=(1+\lambda)b_i$, $m=\tfrac{\lambda}{1+\lambda}b_i$.
+\begin{itemize}
+  \item<1-> Explicit: $1-\dt\,m$, unstable for $z>2(1+\lambda)/\lambda$.
+  \item<2-> Decoupled: $\dfrac{1+z/(1+\lambda)}{1+z}\to\dfrac{1}{1+\lambda}$: A-stable, \alert{not} L-stable; stiff modes are damped only by $\sigma_i/(\sigma_i+\sigma_e)$ per step (the price of lagging $u_e$).
+  \item<3-> Coupled: $1/(1+\dt m)\to0$: L-stable.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Krylov solver: GMRES, matrix-free}
+\begin{columns}[c]
+\begin{column}{0.55\textwidth}
+\begin{itemize}
+  \item The continuous operator is self-adjoint, the collocation one is not $\Rightarrow$ no CG.
+  \item \code{jax.scipy.sparse.linalg.gmres}, \code{solve\_method="incremental"} (stops at the tolerance; \code{"batched"} always runs the full cycle and was several times slower).
+  \item Relative tol $10^{-8}$, restart 60, \code{maxiter=10}.
+  \item<2-> \alert{Warm start}: the state is $(V,\symbf w,u_e)$, so the previous $u_e$ seeds the next solve.
+  \item<3-> One matvec $=2d$ windowed batched GEMMs plus point-wise products.
+\end{itemize}
+\end{column}
+\begin{column}{0.43\textwidth}
+\centering
+\begin{tikzpicture}[node distance=4mm, every node/.style={font=\scriptsize}]
+  \node[box=ink] (s) {$(V^n,\symbf w^n,u_e^{n-1})$};
+  \node[box=OIorange, below=of s, text width=3.6cm] (e) {GMRES: $\mathcal A u_e=b$\\ $x_0=u_e^{n-1}$, $M=$ FDM};
+  \node[box=OIorange, below=of e, text width=3.6cm] (p) {GMRES: $(I-\dt\mathcal L_i)V=\dots$\\ $x_0=V^n$, $M=$ FDM};
+  \node[box=OIgreen, below=of p] (g) {gates, Euler};
+  \node[box=ink, below=of g] (o) {$(V^{n+1},\symbf w^{n+1},u_e^{n})$};
+  \draw[flow] (s) -- (e); \draw[flow] (e) -- (p); \draw[flow] (p) -- (g); \draw[flow] (g) -- (o);
+  \draw[flow, dashed, OIblue] (o.east) to[bend right=50] node[right, text=OIblue] {next step} (s.east);
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Fast-diagonalisation preconditioner (Lynch, Rice \& Thomas 1964)}
+Constant diagonal $K=\operatorname{diag}(k_a)$: \ $\mathcal A=\sum_a k_a\,(I\otimes\cdots\otimes G_a\otimes\cdots\otimes I)$, $G_a=D_{1,0}^{(a)}\widehat D_1^{(a)}=V_a\Lambda_aV_a^{-1}$ (once, $O(N_a^3)$):
+\[
+  \mathcal A^{-1}r = (V_1\otimes\cdots\otimes V_d)\,\Big[\textstyle\sum_a k_a\lambda^{(a)}_{j_a}\Big]^{-1}\odot(V_1^{-1}\otimes\cdots\otimes V_d^{-1})\,r .
+\]
+\centering
+\begin{tikzpicture}[node distance=3mm, every node/.style={font=\scriptsize}]
+  \node[box=ink] (r) {$r$};
+  \node[box=OIblue, right=of r, visible on=<2->] (a) {$\times V_x^{-\mathsf T}$\\ axis $x$};
+  \node[box=OIblue, right=of a, visible on=<2->] (b) {$\times V_y^{-\mathsf T}$\\ axis $y$};
+  \node[box=OIorange, right=of b, visible on=<3->] (c) {$\odot\,1/\mu$\\ point-wise};
+  \node[box=OIblue, right=of c, visible on=<4->] (d) {$\times V_y^{\mathsf T}$};
+  \node[box=OIblue, right=of d, visible on=<4->] (e) {$\times V_x^{\mathsf T}$};
+  \node[box=ink, right=of e, visible on=<4->] (f) {$\operatorname{Re}$};
+  \draw[flow, visible on=<2->] (r) -- (a); \draw[flow, visible on=<2->] (a) -- (b);
+  \draw[flow, visible on=<3->] (b) -- (c); \draw[flow, visible on=<4->] (c) -- (d);
+  \draw[flow, visible on=<4->] (d) -- (e); \draw[flow, visible on=<4->] (e) -- (f);
+\end{tikzpicture}
+
+\vspace{2mm}
+\begin{itemize}\small
+  \item<5-> $2d$ dense GEMMs along the axes, the same \code{moveaxis}+\code{@} pattern as the ADI solves; in 3-D with $150^3$: six $150\times150$ by $150\times22\,500$ products.
+  \item<5-> Zero mode replaced by the gauge constant $c$. Variable or rotated tensors: $k_a=$ tissue mean of $K_{aa}$ (off-diagonals ignored).
+  \item<6-> Complex arithmetic only if some $G_a$ has complex pairs; \code{fdm\_basis="d2"} uses $\Dhat$ (real, well conditioned, but 13--57 GMRES its vs 2).
+\end{itemize}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Preconditioner variants}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{block}{Elliptic and parabolic}
+\begin{itemize}\small
+  \item elliptic: $1/\mu_S$, $\mu_S=\sum_a\bar k^S_a\lambda^{(a)}$, constant mode $\to c$
+  \item parabolic: $1/(1-\dt\,\mu_i)$, same eigenbasis
+  \item \code{precond="scaled"}: $S_{\text{loc}}^{-1/2}\mathcal A^{-1}S_{\text{loc}}^{-1/2}$ with the local scalar conductivity relative to its mean
+\end{itemize}
+\end{block}
+\end{column}
+\begin{column}{0.5\textwidth}
+\begin{block}{Coupled: a $2\times2$ system per mode}
+\[
+  \begin{pmatrix}1-\dt\mu_i&-\dt\mu_i\\ \mu_i&\mu_S\end{pmatrix}^{-1}
+  =\frac{1}{\det}\begin{pmatrix}\mu_S&\dt\mu_i\\ -\mu_i&1-\dt\mu_i\end{pmatrix}
+\]
+{\small $\det=(1-\dt\mu_i)\mu_S+\dt\mu_i^2$: four precomputed arrays, so it costs two scalar preconditioners.}
+\end{block}
+\end{column}
+\end{columns}
+\vspace{2mm}
+{\small Default (\code{precond=None}): \code{"scaled"} only for insulated phase-field tissue, \code{"fdm"} otherwise (the scaling only helps at high contrast).}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Measured GMRES iterations (cold start, tol $10^{-8}$)}
+\centering
+{\small $[0,60]^2$, $80^2$ nodes, fibres at $30^\circ$, $\sigma_i=\operatorname{diag}(1,0.1)$, $\sigma_e=\operatorname{diag}(0.6,0.3)$, Gaussian $V$}
+
+\vspace{2mm}
+\begin{tikzpicture}
+\begin{axis}[ybar, width=0.92\textwidth, height=5.2cm, bar width=7pt, ymode=log, log origin=infty,
+  symbolic x coords={box,bath,insulated}, xtick=data,
+  xticklabels={box (no $\varphi$), disc in bath $\sigma_b{=}0.5$, insulated disc $\varepsilon{=}10^{-3}$},
+  ylabel={iterations}, ymin=1, ymax=4000, enlarge x limits=0.22, grid=major,
+  legend style={at={(0.5,1.03)}, anchor=south, legend columns=5}, nodes near coords, every node near coord/.append style={font=\tiny}]
+  \addplot[fill=OIverm, draw=OIverm!70!black, postaction={pattern=north east lines}] coordinates {(box,777) (bath,948) (insulated,2000)}; \addlegendentry{none}
+  \addplot[fill=OIblue, draw=OIblue!70!black] coordinates {(box,17) (bath,18) (insulated,266)}; \addlegendentry{FDM}
+  \addplot[fill=OIsky, draw=OIsky!70!black] coordinates {(box,17) (bath,20) (insulated,180)}; \addlegendentry{scaled FDM}
+  \addplot[fill=OIgreen, draw=OIgreen!70!black] coordinates {(box,4) (bath,4) (insulated,4)}; \addlegendentry{parabolic}
+  \addplot[fill=OIorange, draw=OIorange!70!black] coordinates {(box,14) (bath,17) (insulated,206)}; \addlegendentry{coupled}
+\end{axis}
+\end{tikzpicture}
+
+{\scriptsize ``none'' on the insulated disc: $>2000$ (bar capped). Straight axis-aligned fibres: FDM is exact, 2 iterations.}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Cost per step (\file{benchmark\_bidomain.py}, 4-core CPU, float64)}
+\begin{columns}[c]
+\begin{column}{0.6\textwidth}
+\begin{tikzpicture}
+\begin{axis}[ybar, width=\linewidth, height=5.6cm, bar width=7pt, ymode=log, log origin=infty,
+  symbolic x coords={box,bath,insulated}, xtick=data,
+  xticklabels={box, disc in bath, insulated disc},
+  ylabel={ms / step}, ymin=10, ymax=800, enlarge x limits=0.25, grid=major,
+  legend style={at={(0.5,1.03)}, anchor=south, legend columns=3}, nodes near coords, every node near coord/.append style={font=\tiny, rotate=90, anchor=west}]
+  \addplot[fill=OIblue, draw=OIblue!70!black] coordinates {(box,19.5) (bath,71.5) (insulated,466)}; \addlegendentry{dec.\ explicit $V$}
+  \addplot[fill=OIsky, draw=OIsky!70!black, postaction={pattern=north east lines}] coordinates {(box,31.9) (bath,88.2) (insulated,459)}; \addlegendentry{dec.\ implicit $V$}
+  \addplot[fill=OIorange, draw=OIorange!70!black] coordinates {(box,32.0) (bath,45.9) (insulated,276)}; \addlegendentry{coupled}
+\end{axis}
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.38\textwidth}\small
+Karma, $[0,120]^2$, $122^2$ nodes ($\Ni{=}60$, $\Nc{=}4$), Clerc ratios, fibres at $17^\circ$, $\dt=0.25$, $\sigma_b=2$.
+\begin{itemize}
+  \item Box: $\approx$ 10--20 extra FDM applications over monodomain SICMD ($\approx1$\,ms).
+  \item<2-> With $\varphi$, \alert{coupled is cheaper} than decoupled: one warm-started block solve replaces two.
+  \item<3-> Insulated: 5--20$\times$ the bath cost.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Limitation: insulated phase-field tissue}
+\begin{columns}[c]
+\begin{column}{0.5\textwidth}
+\begin{tikzpicture}
+\begin{semilogyaxis}[width=\linewidth, height=5.4cm, xmin=-4, xmax=4, ymin=5e-4, ymax=2, xlabel={$d/w$}, ylabel={$S/\bar\sigma$},
+  grid=major, legend pos=south west, samples=200, domain=-4:4]
+  \addplot[OIgreen, very thick, dotted] {0.5*(1-tanh(x)) + (1-0.5*(1-tanh(x)))*0.5}; \addlegendentry{bath $\sigma_b=\bar\sigma/2$}
+  \addplot[OIverm, very thick] {0.5*(1-tanh(x)) + (1-0.5*(1-tanh(x)))*0.001}; \addlegendentry{insulated $\varepsilon=10^{-3}$}
+  \addplot[OIblue, very thick, dashed] {0.5*(1-tanh(x)) + (1-0.5*(1-tanh(x)))*0.03}; \addlegendentry{$\varepsilon=3\times10^{-2}$}
+\end{semilogyaxis}
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.48\textwidth}\small
+\begin{itemize}
+  \item Contrast $1/\varepsilon$ across the diffuse interface; the constant-coefficient preconditioner cannot see it.
+  \item<2-> Warm start halves the count ($\approx80$ its/step running); $\varepsilon=3\times10^{-2}$ halves it again at $0.3\%$ change of $u_e$.
+  \item<3-> Did \emph{not} help: other scalings, floors on $S$, coarse corrections (exterior indicator, in/out per block).
+  \item<4-> Next: two-level restricted additive Schwarz on the \alert{multidomain windows} (local dense solves), or AMG on the assembled banded operator.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}[fragile]{\code{Bidomain.\_step}: one jitted function}
+\begin{lstlisting}
+def _step(self, state):
+    v, gates, ue = state[0], state[1:-1], state[-1]      # u_e carried for warm starts
+    rates = self.model.reaction((v,) + tuple(gates))
+    if self.scheme == "coupled":
+        rhs = (v + dt * m * rates[0], jnp.zeros_like(v))
+        v_new, ue_new = self._gmres(self._cpl_op, rhs, (v, ue), self._m_cpl)
+        ue_new = ue_new - jnp.vdot(self.w, ue_new)       # gauge <w, u_e> = 0
+    else:
+        ue_new = self.solve_elliptic(v, ue)
+        rhs = v + dt * m * (self.l_i(ue_new) + rates[0])
+        v_new = self._gmres(self._par_op, rhs, v, self._m_par)
+    gates_new = tuple(s + dt * m * r for s, r in zip(gates, rates[1:]))
+    return (v_new,) + gates_new + (ue_new,)
+\end{lstlisting}
+\begin{itemize}\small
+  \item GMRES runs in \code{lax.while\_loop}: iteration counts vary per step inside the compiled \code{fori\_loop}.
+  \item float32: use \code{tol}$\approx10^{-5}$ and \code{fdm\_basis="d2"} (real, better-conditioned eigenvectors).
+\end{itemize}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Verification: \file{tests/test\_bidomain.py}}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\small
+\begin{enumerate}
+  \item tensor input formats (scalar, $d\times d$, components)
+  \item 1-D spectra: one zero mode, negative real parts
+  \item FDM exact on a constant diagonal problem ($\le3$ its: elliptic, parabolic, coupled)
+  \item Krylov $u_e$ vs dense solve of the augmented system, rotated variable tensors $+\ \varphi$ ($<10^{-7}$); gauge $\symbf w^{\mathsf T}u_e=0$
+\end{enumerate}
+\end{column}
+\begin{column}{0.48\textwidth}\small
+\begin{enumerate}\setcounter{enumi}{4}
+  \item equal anisotropy in 3-D: $u_e=-V/(1+\lambda)$, agrees with \code{TensorCMD} after 20 steps to $10^{-8}$
+  \item stable at $20\times$ the explicit limit; $\int\varphi V$ conserved (both schemes, disc)
+  \item decoupled vs coupled: first-order agreement as $\dt\to0$
+  \item Karma in a disc in a bath: front propagates, residual $<10^{-6}$
+\end{enumerate}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Spiral with unequal anisotropy (\file{karma\_2d\_bidomain.py})}
+\centering
+\includegraphics[height=0.74\textheight, keepaspectratio]{media/karma_bidomain_spiral.png}
+
+{\scriptsize $R_e=0.9$, $122^2$, decoupled, $\dt=0.25$, Clerc ratios $1.74{:}0.193{:}6.25{:}2.36$. $V$, $u_e$, and monodomain with the harmonic-mean tensor (\code{--compare-mono}); 4800 steps in 2 min on 4 cores.}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Animation: spiral generation, $V$ and $\phi_e$ (\file{karma\_2d\_bidomain\_animation.py})}
+\centering
+\animategraphics[controls, loop, height=0.6\textheight, poster=20]{6}{media/spiral_frames}{}{}
+
+{\small 31 frames from \file{docs/bidomain/karma\_bidomain\_spiral.mp4}. Plays in Acrobat/Okular; other viewers show one frame. $\phi_e$ uses a fixed symmetric diverging scale.}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Animation: bidomain heart (\file{karma\_3d\_bidomain\_nifti\_video.py})}
+\centering
+\animategraphics[controls, loop, height=0.58\textheight, poster=20]{6}{media/heart_frames}{}{}
+
+{\small LDRB frame shared by both tensors, $\sigma_i=(1.74,0.40,0.40)$, $\sigma_e=(6.25,2.36,2.36)$ mS/cm (anisotropy ratios $4.35$ vs $2.65$), heart in a bath ($\sigma_b=20$). The sample video renders $V$ with \code{jet}; \code{--cmap viridis} gives a colour-blind-safe version.}
+\end{frame}

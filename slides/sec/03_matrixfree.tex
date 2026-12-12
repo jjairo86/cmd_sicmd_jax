@@ -1,0 +1,155 @@
+% ======================================================================
+\section{Matrix-free windowed operators}
+
+\newcommand{\cells}[5]{% x0, y, n, color, label-prefix
+  \foreach \k in {1,...,#3} {
+    \draw[fill=#4!35, draw=#4!80!black] ({#1+(\k-1)*0.42},#2) rectangle ++(0.42,0.42);
+  }}
+
+\begin{frame}{\code{apply\_d2hat(v, axis)}: gather, then one small GEMM}
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  % step 1: interior vector
+  \node[anchor=east] at (-0.1,4.2) {\textbf{1}\; interior $v$ (12)};
+  \cells{0.42}{4}{12}{OIsky}{}
+  % step 2: ends
+  \onslide<2->{
+    \node[anchor=east] at (-0.1,3.2) {\textbf{2}\; + ends $P v$};
+    \cells{0.42}{3}{12}{OIsky}{}
+    \draw[fill=OIpurple!60, draw=OIpurple!80!black] (0,3) rectangle ++(0.42,0.42);
+    \draw[fill=OIpurple!60, draw=OIpurple!80!black] ({0.42*13},3) rectangle ++(0.42,0.42);
+    \node[OIpurple, anchor=west] at ({0.42*14+0.1},3.2) {\code{v @ bc.T}, concat: $\Np=14$};
+  }
+  % step 3: gather into windows
+  \onslide<3->{
+    \node[anchor=east] at (-0.1,1.55) {\textbf{3}\; \code{take} + reshape};
+    \foreach \r/\c in {0/OIblue,1/OIverm,2/OIgreen} {
+      \foreach \k in {1,...,6} {
+        \draw[fill=\c!35, draw=\c!80!black] ({0.42*(\k-1)},{2.1-\r*0.48}) rectangle ++(0.42,0.42);
+      }
+      \node[anchor=west, text=\c] at (2.6,{2.3-\r*0.48}) {$\mu=\r$};
+    }
+    \draw[decorate, decoration={brace, mirror, amplitude=3pt}] (0,1.08) -- (2.52,1.08) node[midway, below=3pt] {$\Nc=6$};
+    \draw[OIorange, very thick] (1.66,2.08) rectangle (2.54,2.54);
+    \draw[OIorange, very thick] (-0.02,1.60) rectangle (0.86,2.06);
+    \draw[OIorange, very thick, ->] (1.66,2.2) to[bend right=30] (0.86,1.9);
+  }
+  % step 4: times D2 interior rows transposed
+  \onslide<4->{
+    \node at (3.55,1.55) {\Large$\times$};
+    \foreach \i in {1,...,6} { \foreach \j in {1,...,4} {
+      \draw[fill=OIorange!35, draw=OIorange!80!black] ({3.9+0.3*(\j-1)},{2.4-0.3*\i}) rectangle ++(0.3,0.3); } }
+    \node[below, text=OIorange!80!black] at (4.5,0.55) {$\big(\tfrac{4}{\ell^2}\Dtwo_{1:\Nc-1,:}\big)^{\mathsf{T}}$};
+    \node at (5.55,1.55) {\Large$=$};
+    \foreach \r/\c in {0/OIblue,1/OIverm,2/OIgreen} {
+      \foreach \k in {1,...,4} {
+        \draw[fill=\c!55, draw=\c!80!black] ({5.9+0.42*(\k-1)},{2.1-\r*0.48}) rectangle ++(0.42,0.42);
+      }}
+    \node[below] at (6.74,0.95) {$(\Ni,\Nc-2)$};
+  }
+  % step 5: flatten
+  \onslide<5->{
+    \draw[flow] (7.7,1.6) -- (8.4,1.6);
+    \foreach \k in {1,...,12} {
+      \ifnum\k<5 \def\cc{OIblue}\else\ifnum\k<9 \def\cc{OIverm}\else\def\cc{OIgreen}\fi\fi
+      \draw[fill=\cc!55, draw=\cc!80!black] (8.6,{2.45-0.22*(\k-1)}) rectangle ++(0.42,0.22);
+    }
+    \node[anchor=west] at (9.1,1.6) {\textbf{5}\; reshape: $\Dhat v$ (12)};
+  }
+\end{tikzpicture}
+
+\vspace{2mm}
+\only<1>{\small The unknowns along the chosen axis are moved to the last position (\code{jnp.moveaxis}).}
+\only<2>{\small The two end values are \emph{reconstructed} from the no-flux condition: a $(\ldots,n)\times(n,2)$ product.}
+\only<3>{\small \code{jnp.take(full, win)} with \code{win} the flat $(\Ni\Nc)$ index list duplicates the overlapping points (orange: the first two columns of row $\mu{+}1$ are the last two of row $\mu$).}
+\only<4>{\small Each row $\times$ a constant $\Nc\times(\Nc-2)$ matrix: the \alert{same} small dense matrix for every window and every grid line.}
+\only<5>{\small Rows of the result are exactly the window interiors, which partition the interior: a plain reshape finishes.}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}[fragile]{The kernel in code}
+\vspace{-2mm}
+\begin{lstlisting}
+def ops(self, dtype=None):
+    win    = jnp.asarray(self.windows.reshape(-1))          # (ni*nc,) gather indices
+    d2i_t  = jnp.asarray(self.d2[1:-1].T, dtype=dtype)       # (nc, nc-2)
+    bc     = jnp.asarray(self.bc, dtype=dtype)               # (2, n)
+    def apply_d2hat(v, axis):
+        v    = jnp.moveaxis(v, axis, -1)
+        ends = v @ bc.T                                      # no-flux end values
+        full = jnp.concatenate([ends[..., :1], v, ends[..., 1:]], axis=-1)
+        w    = jnp.take(full, win, axis=-1).reshape(full.shape[:-1] + (ni, nc))
+        out  = @@(w @ d2i_t)@@.reshape(v.shape)                    # batched small GEMMs
+        return jnp.moveaxis(out, -1, axis)
+    return extend, apply_d2hat
+\end{lstlisting}
+{\small
+\begin{itemize}
+  \item Constants are captured by the closure, so XLA embeds them. \code{ops\_d1} is identical with $\Done$ rows.
+  \item Leading axes are batch: in 3-D the GEMM is $(n^2\Ni)\times\Nc$ times $\Nc\times(\Nc-2)$.
+\end{itemize}}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Why not a sparse matrix?}
+\begin{columns}[c]
+\begin{column}{0.5\textwidth}
+\begin{block}{CSR SpMV (Fortran original)}
+\begin{itemize}
+  \item irregular indirect loads, one row at a time
+  \item JAX sparse (\code{BCOO}) is experimental and slow on GPU
+  \item one SpMV per line in 2-D/3-D
+\end{itemize}
+\end{block}
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{exampleblock}{Gather + dense GEMM (cmdjax)}
+\begin{itemize}
+  \item same flop count: $2\Nc(\Nc-2)\Ni$ per line
+  \item contiguous gather, fused by XLA
+  \item one batched GEMM for \emph{all} lines (cuBLAS / MXU)
+\end{itemize}
+\end{exampleblock}
+\end{column}
+\end{columns}
+\pause
+\vspace{3mm}
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \foreach \i in {0,...,4} \foreach \j in {0,...,4} {
+    \draw[ink!30] (\i*0.5,\j*0.5) rectangle ++(0.5,0.5); }
+  \foreach \j in {0,...,4} \draw[OIblue, line width=2pt, -{Stealth}] (-0.2,\j*0.5+0.25) -- (2.7,\j*0.5+0.25);
+  \node[right, font=\small, align=left] at (2.9,1.25) {$x$-axis: every row of the array is a line;\\ \code{moveaxis} makes it the fast axis;\\ the other axes become GEMM batch.};
+\end{tikzpicture}
+\end{center}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{The full Laplacian in $d$ dimensions}
+\begin{columns}[c]
+\begin{column}{0.62\textwidth}
+\[
+  \Delta_h v \;=\; \sum_{\text{axis}=0}^{d-1} \texttt{apply\_d2hat}(v,\text{axis})
+\]
+\begin{itemize}\small
+  \item Tensor-product grid: one \code{Grid1D} per axis, each with its own $\ell$, $\Ni$, $\Nc$.
+  \item Unknowns: interior values, shape $(n_x,n_y,n_z)$, $n=\Np-2$.
+  \item In 2-D/3-D the end values of \emph{each line} are rebuilt independently, so corner/edge values
+    are never needed by the operator.\pause
+  \item \code{extend\_all} rebuilds the full boundary-inclusive array (one axis at a time) only for output.
+\end{itemize}
+\end{column}
+\begin{column}{0.36\textwidth}
+\pause
+\begin{tikzpicture}[scale=0.42]
+  \foreach \i in {1,...,6} \foreach \j in {1,...,6} \node[pt=OIsky, minimum size=5pt] at (\i,\j) {};
+  \foreach \i in {1,...,6} { \node[pt=OIpurple, minimum size=5pt] at (\i,0) {}; \node[pt=OIpurple, minimum size=5pt] at (\i,7) {};
+    \node[pt=OIpurple, minimum size=5pt] at (0,\i) {}; \node[pt=OIpurple, minimum size=5pt] at (7,\i) {}; }
+  \foreach \p in {(0,0),(7,0),(0,7),(7,7)} \node[draw=ink!50, circle, inner sep=1.6pt] at \p {};
+  \node[right, font=\scriptsize, align=left] at (-0.5,-1.2) {\textcolor{OIsky}{$\bullet$} unknowns};
+  \node[right, font=\scriptsize, align=left] at (-0.5,-2.1) {\textcolor{OIpurple}{$\bullet$} rebuilt per line by $P$};
+  \node[right, font=\scriptsize, align=left] at (-0.5,-3.0) {$\circ$ corners: only in \code{extend\_all}};
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\end{frame}

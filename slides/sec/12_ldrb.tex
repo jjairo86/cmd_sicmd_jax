@@ -1,0 +1,243 @@
+% ======================================================================
+\section{Rule-based fibres: LDRB (Bayer et al.\ 2012)}
+
+\newcommand{\heart}[4]{% colours: epi, lv, rv, caption
+  \begin{scope}
+    \draw[#1, line width=4pt] (0,0) ellipse (2.2 and 1.9);
+    \draw[#1, line width=4pt] (1.45,0) ellipse (2.35 and 1.75);
+    \fill[OIsky!25] (0,0) ellipse (2.2 and 1.9);
+    \fill[OIsky!25] (1.45,0) ellipse (2.35 and 1.75);
+    \fill[white] (0,0) circle (1.25);
+    \fill[white] (2.55,0) ellipse (0.8 and 1.2);
+    \draw[#2, line width=2.4pt] (0,0) circle (1.25);
+    \draw[#3, line width=2.4pt] (2.55,0) ellipse (0.8 and 1.2);
+    \node[font=\scriptsize] at (0,0) {LV};
+    \node[font=\scriptsize] at (2.55,0) {RV};
+    \node[font=\scriptsize] at (1.45,1.25) {septum};
+    \node[font=\scriptsize, align=center, text width=5.2cm] at (1.4,-2.4) {#4};
+  \end{scope}}
+
+\begin{frame}{Surfaces from labels: \code{surfaces\_from\_labels}}
+\begin{columns}[c]
+\begin{column}{0.48\textwidth}
+\begin{itemize}
+  \item Labels: myocardium, LV cavity, RV cavity (optional), base (label) or a long axis.
+  \item \textcolor{OIblue}{LV endo}, \textcolor{OIverm}{RV endo}: myocardium voxels face-adjacent to the cavity.
+  \item \textcolor{OIgreen}{epi}: face-adjacent to background, minus endo voxels.
+  \item<2-> Base: voxels touching the base label, or within \code{base\_thickness} of the most basal point.
+  \item<2-> Apex: a ball around the myocardium point farthest from the base.
+\end{itemize}
+\end{column}
+\begin{column}{0.5\textwidth}
+\centering
+\begin{tikzpicture}[scale=0.85]
+  \heart{OIgreen}{OIblue}{OIverm}{short-axis section}
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Four Laplace problems on the myocardium}
+\begin{columns}[c]
+\begin{column}{0.48\textwidth}
+\centering
+\begin{tikzpicture}[scale=0.85]
+  \only<1>{\heart{OIorange}{ink!40}{ink!40}{$\phi_{\text{epi}}$: 1 on epi, 0 on LV/RV endo}}
+  \only<2>{\heart{ink!40}{OIorange}{ink!40}{$\phi_{\text{lv}}$: 1 on LV endo, 0 on epi/RV endo}}
+  \only<3>{\heart{ink!40}{ink!40}{OIorange}{$\phi_{\text{rv}}$: 1 on RV endo, 0 on epi/LV endo}}
+  \only<4->{
+    \begin{scope}[xshift=1.4cm]
+      \fill[OIsky!25] (-1.9,1.6) -- (-1.9,0) arc (180:360:1.9 and 2.4) -- (1.9,1.6) -- cycle;
+      \fill[white] (-1.2,1.6) -- (-1.2,0) arc (180:360:1.2 and 1.7) -- (1.2,1.6) -- cycle;
+      \draw[ink!40, line width=2.4pt] (-1.9,1.6) -- (-1.9,0) arc (180:360:1.9 and 2.4) -- (1.9,1.6);
+      \draw[ink!40, line width=2.4pt] (-1.2,1.6) -- (-1.2,0) arc (180:360:1.2 and 1.7) -- (1.2,1.6);
+      \draw[OIorange, line width=4pt] (-1.9,1.6) -- (-1.2,1.6);
+      \draw[OIorange, line width=4pt] (1.2,1.6) -- (1.9,1.6);
+      \node[OIorange, font=\scriptsize, above] at (0,1.65) {base: $\psi=1$};
+      \fill[OIgreen] (0,-2.05) circle (0.18);
+      \node[OIgreen!70!black, font=\scriptsize, below] at (0,-2.3) {apex: $\psi=0$};
+      \draw[->, OIblue, very thick] (2.3,-1.6) -- (2.3,1.3) node[right, font=\scriptsize, text=OIblue] {$\nabla\psi$};
+    \end{scope}
+    \node[font=\scriptsize] at (1.4,-3.0) {$\psi$ on a long-axis section};}
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.5\textwidth}
+\begin{itemize}
+  \item $\Delta u = 0$ in the myocardium, Dirichlet on the marked surfaces, no-flux elsewhere.
+  \item<2-> $\phi_{\text{epi}},\phi_{\text{lv}},\phi_{\text{rv}}$ share \alert{one matrix}: factor once, three right-hand sides.
+  \item<3-> $d=\phi_{\text{rv}}/(\phi_{\text{lv}}+\phi_{\text{rv}})$ locates a point between the cavities (septum).
+  \item<4-> $\psi$: apex-to-base coordinate, its gradient is the apico-basal direction.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Discrete Laplace solve on the voxel region}
+\begin{columns}[c]
+\begin{column}{0.5\textwidth}
+\begin{itemize}
+  \item 7-point Laplacian on voxels of the region only: links between two tissue voxels; missing links $=$ no-flux.
+  \item Split into free/fixed unknowns: $A u_{\text{free}} = -B\,g$, $A=-L_{ff}$ SPD.
+  \item<2-> $\le 2\times10^5$ unknowns: sparse direct (\code{factorized}).
+  \item<2-> Larger: CG with smoothed-aggregation AMG (\code{pyamg}) or Jacobi.
+  \item<3-> Gradients: \code{np.gradient} after filling the outside with the nearest tissue value (one-sided-like at the wall).
+\end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}
+\centering
+\begin{tikzpicture}[scale=0.75]
+  \foreach \i/\j in {1/1,2/1,3/1,1/2,2/2,3/2,4/2,2/3,3/3,4/3,5/3,3/4,4/4} {
+    \fill[OIsky!35] (\i-0.5,\j-0.5) rectangle ++(1,1); }
+  \foreach \i/\j in {1/1,2/1,3/1,1/2,2/2,3/2,4/2,2/3,3/3,4/3,5/3,3/4,4/4} \node[pt=ink, minimum size=4pt] at (\i,\j) {};
+  \foreach \a/\b in {1/1/2/1,2/1/3/1} {}
+  \draw[OIblue, thick] (1,1)--(3,1) (1,2)--(4,2) (2,3)--(5,3) (3,4)--(4,4)
+    (1,1)--(1,2) (2,1)--(2,3) (3,1)--(3,4) (4,2)--(4,4) (5,3)--(5,3);
+  \node[OIverm, font=\scriptsize, align=center] at (6.3,1.1) {no link $=$\\ no-flux};
+  \draw[OIverm, thick, ->] (5.4,1.4) -- (4.3,1.9);
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Local frames and rotations}
+\begin{columns}[c]
+\begin{column}{0.5\textwidth}
+\textbf{\code{axis}$(u,v)$}: Gram--Schmidt of the apico-basal gradient $u=\nabla\psi$ and transmural gradient $v$:
+\[
+  e_1 = \frac{u}{|u|},\quad
+  e_2 = \frac{v-(e_1\!\cdot v)e_1}{|\cdot|},\quad
+  e_0 = e_1\times e_2 .
+\]
+(circumferential, apico-basal, transmural)
+\pause
+\medskip
+
+\textbf{\code{orient}$(Q,\alpha,\beta)$}: rotate by the helix angle $\alpha$ about $e_2$, then by the sheet angle $\beta$ about the new fibre.
+\end{column}
+\begin{column}{0.48\textwidth}
+\centering
+\begin{tikzpicture}[scale=1.3]
+  \draw[->, very thick, ink!60] (0,0) -- (1.8,0) node[right, font=\small] {$e_0$ circ.};
+  \draw[->, very thick, ink!60] (0,0) -- (0,1.8) node[above, font=\small] {$e_1$ apico-basal};
+  \draw[->, very thick, ink!60] (0,0) -- (-0.9,-0.7) node[below left, font=\small] {$e_2$ transmural};
+  \only<1>{\draw[->, line width=2.4pt, OIverm] (0,0) -- (0:1.6);}
+  \only<2>{\draw[->, line width=2.4pt, OIverm!35] (0,0) -- (0:1.6); \draw[->, line width=2.4pt, OIverm] (0,0) -- (30:1.6);}
+  \only<3->{\draw[->, line width=2.4pt, OIverm!35] (0,0) -- (0:1.6); \draw[->, line width=2.4pt, OIverm!35] (0,0) -- (30:1.6);
+    \draw[->, line width=2.4pt, OIverm] (0,0) -- (60:1.6);}
+  \only<2->{\draw[OIorange, thick, ->] (0.7,0) arc (0:60:0.7) node[midway, right, font=\small, text=OIorange] {$\alpha$};}
+  \only<3->{\node[OIverm, font=\small] at (1.3,1.55) {fibre $f$};}
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Angle rules and blending}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+Septum, from LV ($d=0$) to RV ($d=1$):
+\[ \alpha_s(d)=\alpha_{\text{endo}}(1-2d),\quad \beta_s(d)=\beta_{\text{endo}}(1-2d). \]
+Through the wall, $e=\phi_{\text{epi}}$:
+\[ \alpha_w(e)=\alpha_{\text{endo}}(1-e)+\alpha_{\text{epi}}\,e . \]
+Defaults (Bayer): $\alpha$ $40^\circ/-50^\circ$, $\beta$ $-65^\circ/25^\circ$.
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{enumerate}
+  \item LV frame $Q_{\text{lv}} = \text{axis}(\nabla\psi,-\nabla\phi_{\text{lv}})$, RV frame with $+\nabla\phi_{\text{rv}}$.
+  \item<2-> $Q_{\text{endo}} = \text{bislerp}(\text{orient}(Q_{\text{lv}}),\text{orient}(Q_{\text{rv}}), d)$.
+  \item<3-> $Q_{\text{epi}} = \text{axis}(\nabla\psi,\nabla\phi_{\text{epi}})$.
+  \item<4-> Blend endo $\to$ epi by $e$: two variants (next slides).
+\end{enumerate}
+\end{column}
+\end{columns}
+\vfill\onslide<5->{\centering\small\fcolorbox{OIorange}{OIorange!15}{\code{rv=None}: the same code is a single-wall rule (one ventricle, a slab, a cylinder shell).}}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{\code{bislerp}: fibres are axes, not arrows}
+\begin{columns}[c]
+\begin{column}{0.52\textwidth}
+\begin{itemize}
+  \item Frames $\to$ unit quaternions $q_a$, $q_b$.
+  \item A frame is unchanged by flipping two of its axes: the 4 rotations $\{1,i,j,k\}\cdot q_a$, times $\pm$, give \alert{8 equivalent quaternions}.
+  \item<2-> Pick the candidate with the largest $|q\cdot q_b|$, fix the sign, then slerp:
+  \[ q(t) = \frac{\sin((1-t)\theta)}{\sin\theta}q_m + \frac{\sin(t\theta)}{\sin\theta}q_b . \]
+  \item<3-> $\sin\theta<10^{-6}$: linear weights (no $0/0$).
+\end{itemize}
+\end{column}
+\begin{column}{0.45\textwidth}
+\centering
+\begin{tikzpicture}[scale=1.4]
+  \draw[ink!30] (0,0) circle (1.3);
+  \draw[->, line width=2pt, OIblue] (0,0) -- (30:1.3) node[right, font=\small] {$q_a$};
+  \draw[->, line width=2pt, OIblue!40, dashed] (0,0) -- (210:1.3) node[left, font=\small] {$-q_a$};
+  \only<1->{\draw[->, line width=2pt, OIpurple!60, dashed] (0,0) -- (120:1.3) node[above, font=\small] {$i\,q_a$};
+  \draw[->, line width=2pt, OIpurple!60, dashed] (0,0) -- (300:1.3);}
+  \draw[->, line width=2pt, OIverm] (0,0) -- (150:1.3) node[left, font=\small] {$q_b$};
+  \only<2->{\draw[OIorange, line width=3pt] (120:1.3) arc (120:150:1.3);
+    \node[OIorange, font=\scriptsize] at (135:1.55) {shortest};}
+\end{tikzpicture}
+
+{\scriptsize (a 2-D cartoon of the 4-D choice)}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Transmural blend: \code{"bayer"} vs \code{"linear"} (default)}
+\begin{columns}[c]
+\begin{column}{0.55\textwidth}
+\begin{tikzpicture}
+\begin{axis}[width=\linewidth, height=5.8cm, xmin=0, xmax=1, ymin=-95, ymax=95, xlabel={transmural depth $e$ (endo $\to$ epi)},
+  ylabel={helix angle $\alpha$ [deg]}, grid=major, ytick={-90,-60,-30,0,30,60,90}, legend pos=south west,
+  title={\small $\alpha_{\text{endo}}=60^\circ$, $\alpha_{\text{epi}}=-60^\circ$, $\beta=0$}]
+  \addplot[OIblue, very thick, no marks] table[x=e, y=lin] {data/helix.dat}; \addlegendentry{\code{linear}}
+  \only<2->{\addplot[OIverm, very thick, dashed, no marks] table[x=e, y=bayer] {data/helix.dat}; \addlegendentry{\code{bayer}}}
+  \only<3->{\draw[OIorange, very thick] (axis cs:0.75,-55) rectangle (axis cs:0.76,-4);
+    \node[OIorange, font=\scriptsize, anchor=east] at (axis cs:0.73,30) {jump at $e=3/4$};}
+\end{axis}
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.43\textwidth}\small
+\begin{itemize}
+  \item \code{bayer}: $\text{bislerp}\big(Q_{\text{endo}},\,\text{orient}(Q_{\text{epi}},\alpha_w(e)),\,e\big)$.
+  \item<2-> Helix angle $\alpha_{\text{endo}}+e^2(\alpha_{\text{epi}}-\alpha_{\text{endo}})$; bislerp treats frames as axes, so it
+    \alert{jumps} once the rotated frames differ by $>90^\circ$.
+  \item<4-> \code{linear}: bislerp the \emph{un-rotated} frames, measure the endo angles there, interpolate angles linearly ($60\to0\to-60$).
+\end{itemize}
+\end{column}
+\end{columns}
+{\scriptsize Curves from the 1-D angle model of both rules (frames sharing $e_2$, $\beta=0$).}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{From fibres to the tensor on the Chebyshev grid}
+\begin{columns}[c]
+\begin{column}{0.52\textwidth}
+\[ D = D_f\,ff^{\mathsf{T}} + D_s\,ss^{\mathsf{T}} + D_n\,nn^{\mathsf{T}} \]
+stored as 6 components on the voxel grid.
+\pause
+\begin{enumerate}
+  \item Outside the tissue: nearest tissue value (EDT indices) $\Rightarrow$ $D$ continuous across the interface.
+  \item Gaussian smoothing per component ($1$ voxel): spectral derivatives of $\varphi D\nabla E$ prefer a smooth $D$.
+  \item Trilinear interpolation to the interior Chebyshev nodes (clamped to the image).
+\end{enumerate}
+\end{column}
+\begin{column}{0.45\textwidth}
+\begin{alertblock}{Why components, not vectors}
+$f$ and $-f$ are the same fibre. Interpolating vectors averages $f$ and $-f$ to $0$; $ff^{\mathsf{T}}$ is sign-free.
+\end{alertblock}
+\vspace{2mm}
+\begin{tikzpicture}[scale=0.9]
+  \draw[->, OIblue, very thick] (0,0) -- (1,0.4);
+  \draw[->, OIblue, very thick] (2.2,0.4) -- (1.2,0);
+  \node[font=\scriptsize] at (1.1,-0.4) {vectors: average $\approx0$};
+  \draw[OIgreen, very thick] (3.3,0) -- (4.3,0.4); \draw[OIgreen, very thick] (3.5,0.0) -- (4.5,0.4);
+  \node[font=\scriptsize] at (4,-0.4) {tensors: same axis};
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\end{frame}

@@ -171,6 +171,47 @@ sim = TensorCMD(grids, model, dt, D, phi=phi)   # check dt against sim.max_stabl
 `examples/karma_3d_nifti.py` runs the whole pipeline on a NIfTI file (or on
 a synthetic biventricular geometry written to NIfTI when no file is given).
 
+### Full bidomain model (`cmdjax.bidomain`)
+
+`Bidomain` solves the parabolic-elliptic bidomain equations with full,
+spatially varying intra- and extracellular tensors (scaled as diffusivities,
+σ/(χ C_m)) on a 2-D or 3-D box, with an optional phase field for the tissue:
+
+```
+dV/dt = (1/φ) ∇·(φ σ_i ∇(V + u_e)) + R_V,
+0     = ∇·(φ σ_i ∇V) + ∇·(S ∇u_e),     S = φ(σ_i + σ_e) + (1 − φ) σ_b.
+```
+
+`sigma_bath=None` approximates an insulated tissue (σ_b = 1e-3 × tissue
+value); a number immerses the tissue in a conducting bath. The gauge of u_e is
+fixed by a rank-one augmentation (φ-weighted mean of u_e over the tissue is 0).
+Operators are matrix-free in flux form (as `TensorCMD`). Linear systems are
+solved by GMRES preconditioned with the fast diagonalisation of the
+constant-coefficient operator (small dense GEMMs, GPU friendly).
+
+* `scheme="decoupled"` (default): elliptic solve from Vⁿ, then
+  `parabolic="implicit"` (SICMD-like, unconditionally stable for the
+  diffusion) or `"explicit"` (CMD-like, same limit as monodomain with σ_i).
+* `scheme="coupled"`: backward Euler on the 2×2 block system, with a block
+  preconditioner that inverts the constant-coefficient 2×2 system mode by mode.
+
+```python
+from cmdjax import Bidomain, fibres
+si = fibres.fibre_tensor(F.f, F.s, F.n, 1.74, 0.193, 0.193)  # Clerc, mS/cm: rescale by 1/(χ C_m)
+se = fibres.fibre_tensor(F.f, F.s, F.n, 6.25, 2.36, 2.36)
+sim = Bidomain(grids, model, dt, si_grid, se_grid, phi=phi)   # sigma_bath=... for a bath
+state = sim.initial_state(V0, n0)          # (V, *gates, u_e); u_e is solved from V0
+state, snaps = sim.run(state, t_end, save_every=10.0)
+```
+
+The derivation (diffuse-domain form, gauge, schemes, stability proofs,
+preconditioner, GPU notes, measured costs) is in
+`docs/bidomain/bidomain.pdf`. With equal anisotropy ratios (σ_e = λσ_i) the
+solver reproduces `TensorCMD` with D = λ/(1+λ) σ_i to 1e-8 (tested).
+Insulated phase-field tissue is the expensive case (≈200 GMRES iterations
+per cold solve, 5–15× the cost of a box or bath problem); a stronger
+preconditioner (overlapping Schwarz on the windows, or AMG) is the next step.
+
 ### Precision
 
 `import cmdjax` enables float64, which spectral accuracy needs. Set
@@ -193,8 +234,32 @@ have weak fp64 throughput.
   on the bottom, middle and top planes.
 * `examples/karma_3d_nifti.py`: NIfTI segmentation → phase field + LDRB
   fibres → Karma with `TensorCMD` (needs `pip install -e .[nifti]`).
+* `examples/karma_3d_nifti_video.py`: MP4/GIF of the wave on the anatomy
+  (myocardium surface coloured by E, PyVista offscreen, orbiting camera,
+  optional cut-away). Simulates once into an `.npz`; `--render-only`
+  re-renders. Needs `pip install -e .[nifti,video]`.
+  `--xdmf heart.xdmf` also writes a tissue-only XDMF + HDF5 for ParaView
+  (`cmdjax.export.write_xdmf`): hexahedral cells with mean φ ≥ 0.5, E as a
+  time series, plus φ, the fibre direction and D. `--xdmf-world` writes
+  scanner coordinates (NIfTI affine) to overlay the images; `--no-video`
+  skips the rendering.
 * `examples/benchmark_solvers.py`: per-step timing of every back-end, with
   `--dim 3` for 3-D.
+* `examples/karma_2d_bidomain.py`: broken-front spiral with the full bidomain
+  model (Clerc conductivities, unequal anisotropy). `--scheme coupled`,
+  `--parabolic explicit`, `--disc [--bath S]` for a phase-field disc, and
+  `--compare-mono` for the equivalent monodomain side by side.
+* `examples/karma_2d_bidomain_animation.py`: MP4/GIF of spiral-wave
+  generation with the bidomain model, V on the left and φ_e on the right
+  (sample: `docs/bidomain/karma_bidomain_spiral.mp4`).
+* `examples/karma_3d_bidomain_nifti_video.py`: the NIfTI pipeline of
+  `karma_3d_nifti_video.py` (LDRB fibres → σ_i and σ_e, phase field) with the
+  bidomain model; video of V (jet, left) and φ_e (diverging, right) on the
+  myocardium surface. The heart sits in a conducting bath by default
+  (`--bath`, mS/cm); `--insulated` is much slower. Sample (smaller heart,
+  `--scale 1.5 --dt 0.5 --t-end 250`): `docs/bidomain/bidomain_heart.mp4`.
+* `examples/benchmark_bidomain.py`: ms/step and GMRES iterations of the
+  bidomain schemes for a box, a disc in a bath and an insulated disc.
 
 ## Layout
 
@@ -206,8 +271,10 @@ cmdjax/models.py        Karma, minimal ventricular (Bueno-Orovio 2008)
 cmdjax/integrators.py   CMD, SICMD (1-D), SICMD-ADI (PR / Douglas / LOD), 1-D to 3-D
 cmdjax/anisotropic.py   3-D CMD with rotational anisotropy and a phase field
 cmdjax/tensor_cmd.py    3-D CMD with a full spatially varying tensor D(x) and a phase field
+cmdjax/bidomain.py      full bidomain model (2-D/3-D), phase field or bath, FDM-preconditioned GMRES
 cmdjax/nifti.py         NIfTI masks -> signed distance -> phase field on the Chebyshev grid
 cmdjax/fibres.py        rule-based (LDRB) fibres and diffusion tensors
+cmdjax/export.py        tissue-only XDMF + HDF5 time series for ParaView
 ```
 
 ## Assumptions to check against the Fortran code

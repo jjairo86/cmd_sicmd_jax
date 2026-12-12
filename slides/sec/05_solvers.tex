@@ -1,0 +1,209 @@
+% ======================================================================
+\section{Linear-solver back-ends}
+
+\begin{frame}{One matrix, many right-hand sides}
+\begin{columns}[c]
+\begin{column}{0.52\textwidth}
+\begin{itemize}
+  \item $A = I - c\,\Dhat$, $c=\gamma\dt$ or $\gamma\dt/2$, built once in SciPy.
+  \item \code{make\_solver(A, backend)} returns a closure \code{solve(rhs, axis)}.
+  \item In ADI the rhs is an $N$-d array: solve along \code{axis}, batch over the others.
+  \item<2-> 3-D, $n=150$: each sweep is $150^2=22\,500$ independent solves of size $150$, done in one call.
+\end{itemize}
+\end{column}
+\begin{column}{0.45\textwidth}
+\centering
+\begin{tikzpicture}[scale=0.85, every node/.style={font=\scriptsize}]
+  \draw[fill=OIorange!20, draw=OIorange, thick] (0,0) rectangle (1.6,1.6);
+  \node at (0.8,0.8) {$A^{-1}$};
+  \node at (2.0,0.8) {$\times$};
+  \foreach \k in {0,...,7} {
+    \draw[fill=OIsky!40, draw=OIblue] ({2.4+\k*0.32},0) rectangle ++(0.26,1.6);
+  }
+  \node[below] at (3.65,0) {$n_y n_z$ columns};
+  \draw[decorate, decoration={brace, amplitude=3pt}] (2.4,1.7) -- (4.9,1.7) node[midway, above=3pt] {\code{\_to\_lines}: $(n, \text{batch})$};
+  \onslide<2->{\node[OIverm, align=center] at (2.5,-1.0) {dense: a single GEMM\\ $(n\times n)\cdot(n\times n^2)$};}
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{The five back-ends}
+\small
+\renewcommand{\arraystretch}{1.3}
+\begin{tabular}{@{}p{1.7cm}p{5.4cm}p{2.3cm}p{4.0cm}@{}}
+\toprule
+\code{solver=} & what it does & memory & when \\
+\midrule
+\code{dense} & explicit $A^{-1}$, one GEMM per sweep & $O(n^2)$ & default; fastest on GPU up to $n\approx1$--$2$k\\
+\code{lu} & dense LU, \code{lu\_solve} (two TRSM) & $O(n^2)$ & if you distrust $A^{-1}$\\
+\code{banded} & LU without pivoting in band storage, \code{lax.scan} substitution & $O(n\Nc)$ & very large $n$; analogue of the Fortran CSR $L,U$\\
+\code{spsolve} & cuSOLVER sparse QR / SciPy callback, block diagonal & sparse & comparison only\\
+\code{bicgstab} & matrix-free Krylov with the windowed operator & $O(n)$ & variable coefficients\\
+\bottomrule
+\end{tabular}
+
+\vspace{2mm}
+\begin{itemize}
+  \item $A$ is not symmetric $\Rightarrow$ BiCGSTAB, not CG. \code{spsolve} has no \code{vmap} rule, so the batch is \code{kron(I\_m, A)}, refactored every call.
+\end{itemize}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Is an explicit inverse acceptable here?}
+\begin{columns}[c]
+\begin{column}{0.55\textwidth}
+\begin{itemize}
+  \item Spectrum of $A$: $1-c\lambda\in[1,\,1+c\gamma\rho]$ with $\lambda$ real.
+  \item $\kappa(A)\lesssim 1+c\rho$ (modulo non-normality): moderate for practical $\dt$.
+  \item<2-> Error of $x=A^{-1}b$: $\approx \kappa(A)\,\varepsilon$, same order as backward-stable LU for these sizes.
+  \item<3-> On a GPU a $(n\times n)(n\times m)$ GEMM runs near peak; two triangular solves (TRSM) do not.
+\end{itemize}
+\end{column}
+\begin{column}{0.42\textwidth}
+\begin{alertblock}{Caveat}
+For large $c\rho$ (big $\dt$, fine grids) or float32, prefer \code{lu}. The code keeps \code{lu} for exactly that reason.
+\end{alertblock}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Banded LU without pivoting}
+\begin{columns}[c]
+\begin{column}{0.45\textwidth}
+\centering
+\begin{tikzpicture}[scale=0.32]
+  \foreach \i in {0,...,13} {
+    \foreach \d in {-4,...,4} {
+      \pgfmathtruncatemacro{\j}{\i+\d}
+      \ifnum\j>-1 \ifnum\j<14
+        \ifnum\d<0 \def\cc{OIblue}\else\ifnum\d=0 \def\cc{OIorange}\else\def\cc{OIverm}\fi\fi
+        \fill[\cc!55] (\j,-\i) rectangle ++(0.92,-0.92);
+      \fi\fi
+    }
+  }
+  \draw[ink!40] (0,0) rectangle (14,-14);
+  \node[OIblue, font=\scriptsize] at (2.5,-11) {$L$: \code{lband} $(n,k_l)$};
+  \node[OIverm, font=\scriptsize] at (11,-3) {$U$: \code{uband} $(n,k_u)$};
+  \node[OIorange!80!black, font=\scriptsize, anchor=west] at (14.3,-7) {\code{udiag}};
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.52\textwidth}
+\begin{itemize}
+  \item $k_l=k_u=\Nc-2$: Doolittle elimination, \emph{no row exchanges} $\Rightarrow$ no fill-in outside the band.
+  \item Storage \code{ab[i, j-i+kl] = A[i,j]}, factorisation in NumPy at set-up.
+  \item<2-> No pivoting is not guaranteed safe: after factoring, the code solves $A x = A x_{\text{rand}}$
+    and \alert{warns} if the relative error exceeds $10^{-8}$.
+  \item<3-> Work and memory $O(n\Nc)$ per line, instead of $O(n^2)$.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Animation: forward substitution as a \code{lax.scan}}
+\centering
+\begin{tikzpicture}[x=0.9cm, y=0.9cm, every node/.style={font=\small}]
+  \foreach \k in {0,...,9} {
+    \draw[ink!50] (\k,0) rectangle ++(0.85,0.85);
+    \node[font=\scriptsize, ink!60] at (\k+0.42,-0.3) {$y_{\k}$};
+  }
+  \foreach \s in {1,...,8} {
+    \pgfmathtruncatemacro{\cur}{\s+1}
+    \only<\s>{
+      \foreach \k in {0,...,\cur} {
+        \ifnum\k<\cur \fill[OIgreen!45] (\k+0.04,0.04) rectangle ++(0.77,0.77); \fi
+      }
+      \fill[OIorange!70] (\cur+0.04,0.04) rectangle ++(0.77,0.77);
+      \pgfmathtruncatemacro{\a}{\cur-2}
+      \draw[OIblue, line width=2.2pt, rounded corners=2pt] (\a-0.05,-0.05) rectangle (\cur-0.1,0.9);
+      \node[OIblue] at (\cur-1.0,1.4) {carry};
+      \node[anchor=west] at (0,-1.4) {$y_{\cur} = b_{\cur} - \ell_{\cur,1}\,y_{\the\numexpr\cur-1\relax} - \ell_{\cur,2}\,y_{\a}$};
+    }
+  }
+  \only<9>{\foreach \k in {0,...,9} \fill[OIgreen!45] (\k+0.04,0.04) rectangle ++(0.77,0.77);
+    \node[anchor=west] at (0,-1.4) {then the backward sweep, \code{reverse=True}, with \code{uband} and \code{udiag}};}
+\end{tikzpicture}
+
+\vspace{4mm}
+\begin{itemize}
+  \item The carry holds the last $k_l$ solved values (here $k_l=2$); each scan step is one \code{tensordot} of shape $(k_l)\cdot(k_l,\text{batch})$.
+  \item Sequential in $n$, \alert{vectorised over every line} of the batch: GPU parallelism comes from the batch.
+\end{itemize}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}[fragile]{\code{\_banded\_solve} in code}
+\begin{lstlisting}
+def _banded_solve(lband, udiag, uband, b):         # b: (n, batch)
+    def fwd(carry, inp):
+        li, bi = inp
+        yi = bi - jnp.tensordot(li, carry, axes=1)  # carry: last kl values of y
+        carry = jnp.concatenate([yi[None], carry[:-1]], axis=0)
+        return carry, yi
+    _, y = jax.lax.scan(fwd, jnp.zeros((kl,) + batch, b.dtype), (lband, b))
+
+    def bwd(carry, inp):
+        ui, di, yi = inp
+        xi = (yi - jnp.tensordot(ui, carry, axes=1)) / di
+        carry = jnp.concatenate([xi[None], carry[:-1]], axis=0)
+        return carry, xi
+    _, x = jax.lax.scan(bwd, jnp.zeros((ku,) + batch, b.dtype),
+                        (uband, udiag, y), @@reverse=True@@)
+    return x
+\end{lstlisting}
+{\small Entries of \code{lband}/\code{uband} that would point outside $[0,n)$ are zeroed at set-up, so the zero-initialised carry is exact.}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Measured cost per step (README, 4-core CPU, float64)}
+\begin{columns}[c]
+\begin{column}{0.6\textwidth}
+\begin{tikzpicture}
+\begin{axis}[ybar, width=\linewidth, height=5.8cm, bar width=5pt, ymode=log, log origin=infty,
+  symbolic x coords={152,302,602}, xtick=data, xlabel={2-D grid $\Np\times\Np$ (PR, $\Nc=8$)},
+  ylabel={ms / step}, legend style={at={(0.5,1.03)}, anchor=south, legend columns=3}, ymin=0.2, ymax=300,
+  enlarge x limits=0.25, grid=major]
+  \addplot[fill=OIblue, draw=OIblue!70!black] coordinates {(152,0.39) (302,2.23) (602,4.87)}; \addlegendentry{CMD}
+  \addplot[fill=OIorange, draw=OIorange!70!black] coordinates {(152,0.82) (302,3.62) (602,11.4)}; \addlegendentry{dense}
+  \addplot[fill=OIsky, draw=OIsky!70!black, postaction={pattern=north east lines}] coordinates {(152,1.40) (302,6.82) (602,29.6)}; \addlegendentry{lu}
+  \addplot[fill=OIgreen, draw=OIgreen!70!black] coordinates {(152,1.17) (302,3.72) (602,14.6)}; \addlegendentry{banded}
+  \addplot[fill=OIverm, draw=OIverm!70!black, postaction={pattern=crosshatch dots}] coordinates {(152,34.9) (302,135)}; \addlegendentry{spsolve}
+  \addplot[fill=OIpurple, draw=OIpurple!70!black] coordinates {(152,1.37) (302,4.40) (602,20.4)}; \addlegendentry{bicgstab}
+\end{axis}
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.38\textwidth}
+\begin{itemize}
+  \item CMD is cheaper per step, but needs a $\dt$ 10--1000$\times$ smaller.
+  \item \code{dense} wins among the implicit solvers; \code{banded} close behind with $O(n\Nc)$ memory.
+  \item \code{spsolve}: refactorisation each call, one block-diagonal system.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{3-D timings (README, Karma, $\Nc=4$, Douglas)}
+\centering
+\renewcommand{\arraystretch}{1.25}
+\begin{tabular}{@{}rrrrrr@{}}
+\toprule
+$\Np^3$ & CMD & dense & lu & banded & bicgstab \\
+\midrule
+$32^3$  & 1.0 & 1.2 & 1.5 & 1.3 & 1.9 \\
+$72^3$  & 6.9 & 10.5 & 31.4 & 17.6 & 13.8 \\
+$152^3$ & 117 & 184 & 321 & 249 & 210 \\
+\bottomrule
+\end{tabular}
+\quad {\small ms / step}
+
+\vspace{4mm}
+\begin{itemize}
+  \item A Douglas step costs $\approx1.6\times$ a CMD step but allows $\dt$ limited by the reaction only.
+  \item Each sweep solves all $\Np^2$ lines of one direction in a single batched call.
+  \item \code{bicgstab} is the only implicit option once the coefficients vary in space.
+\end{itemize}
+\end{frame}

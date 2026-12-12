@@ -1,0 +1,128 @@
+% ======================================================================
+\section{Chebyshev--Lobatto collocation}
+
+\begin{frame}{Lobatto points: projections of equispaced angles}
+\begin{columns}[c]
+\begin{column}{0.55\textwidth}
+\centering
+\begin{tikzpicture}[scale=2.6]
+  \draw[ink!30] (-1.1,0) -- (1.1,0);
+  \draw[ink!40, thick] (1,0) arc (0:180:1);
+  \foreach \i in {0,...,8} {
+    \pgfmathsetmacro{\a}{180-180*\i/8}
+    \pgfmathsetmacro{\x}{cos(\a)}
+    \pgfmathsetmacro{\y}{sin(\a)}
+    \onslide<2->{\draw[OIsky, thick] (0,0) -- (\x,\y);}
+    \onslide<3->{\draw[OIblue, dashed, thick] (\x,\y) -- (\x,0);}
+    \onslide<2->{\node[pt=OIsky] at (\x,\y) {};}
+    \onslide<3->{\node[pt=OIverm, minimum size=6pt] at (\x,0) {};}
+  }
+  \onslide<2->{\draw[->, OIorange, thick] (0.28,0) arc (0:157.5:0.28) node[pos=0.5, above=1pt, font=\scriptsize, text=OIorange, fill=white, inner sep=1pt] {$\pi/N$};}
+  \node[below, font=\scriptsize] at (-1,0) {$-1$};
+  \node[below, font=\scriptsize] at (1,0) {$1$};
+  \onslide<4->{\draw[decorate, decoration={brace, mirror, amplitude=3pt}, OIgreen, thick]
+      (-1,-0.1) -- (-0.924,-0.1) node[midway, below=3pt, font=\scriptsize, text=OIgreen] {$O(N^{-2})$};
+    \draw[decorate, decoration={brace, mirror, amplitude=3pt}, OIgreen, thick]
+      (-0.1913,-0.1) -- (0.1913,-0.1) node[midway, below=3pt, font=\scriptsize, text=OIgreen] {$O(N^{-1})$};}
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.43\textwidth}
+\only<1-3>{
+\[
+  z_i = -\cos\frac{\pi i}{N}, \qquad i=0,\dots,N,
+\]
+with $N = \Nc-1$, ordered increasingly (thesis Sec.~2.2.1).}
+\only<4->{
+\begin{itemize}
+  \item Clustering at the ends: min gap $1-\cos(\pi/N)\approx \pi^2/2N^2$.
+  \item This clustering is what makes \alert{explicit} single-domain methods stiff: $\rho(\Dtwo)\sim N^4$.
+  \item Code symmetrises: $z\leftarrow\tfrac12(z-z^{\mathrm{rev}})$ so $z$ is exactly antisymmetric and the middle point is $0$.
+\end{itemize}}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Collocation derivative matrices}
+Interpolate with the cardinal polynomials $I_j(z_k)=\delta_{jk}$ and differentiate:
+\ $u(z)\approx\sum_{j} u_j\, I_j(z)$, \ $D^{(m)}_{kj} = I_j^{(m)}(z_k)$ \ (eq.~2.32).
+\medskip
+\pause
+Closed form for the first derivative (Trefethen, \emph{Spectral Methods in MATLAB}):
+\[
+  D^{(1)}_{kj} = \frac{c_k}{c_j}\,\frac{1}{z_k-z_j}\ \ (k\neq j),
+  \qquad c_k = (-1)^k\times\begin{cases}2 & k=0,N\\ 1 & \text{otherwise}\end{cases}
+\]
+\pause
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{block}{Negative-sum trick}
+\[
+  D^{(1)}_{kk} = -\sum_{j\neq k} D^{(1)}_{kj}
+\]
+Rows annihilate constants \alert{exactly} (Baltensperger--Trummer).
+\end{block}
+\end{column}
+\pause
+\begin{column}{0.5\textwidth}
+\begin{block}{Second derivative}
+\[
+  \Dtwo = \Done\Done,\quad \text{then the same diagonal fix.}
+\]
+Window of length $\ell$: $\tfrac{2}{\ell}\Done$, $\tfrac{4}{\ell^2}\Dtwo$ (eq.~4.5).
+\end{block}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}[fragile]{\file{chebyshev.py}: set-up code, plain NumPy float64}
+\vspace{-2mm}
+\begin{lstlisting}
+def lobatto_points(nc):
+    n = nc - 1
+    z = -np.cos(np.pi * np.arange(nc) / n)
+    return 0.5 * (z - z[::-1])                 # exact antisymmetry, z_mid = 0
+
+def diff_matrices(nc):
+    z = lobatto_points(nc)
+    c = np.ones(nc); c[0] = c[-1] = 2.0; c *= (-1.0) ** np.arange(nc)
+    dz = z[:, None] - z[None, :]
+    d1 = (c[:, None] / c[None, :]) / (dz + np.eye(nc))
+    np.fill_diagonal(d1, 0.0); @@np.fill_diagonal(d1, -d1.sum(axis=1))@@   # negative-sum trick
+    d2 = d1 @ d1
+    np.fill_diagonal(d2, 0.0); @@np.fill_diagonal(d2, -d2.sum(axis=1))@@
+    return d1, d2
+\end{lstlisting}
+{\small Matrices are tiny ($\Nc\times\Nc$, $\Nc\in\{4,\dots,16\}$): accuracy matters, speed does not. They become JAX constants only inside the multidomain kernels.}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Why one big Chebyshev domain is not enough}
+\begin{columns}[c]
+\begin{column}{0.55\textwidth}
+\begin{tikzpicture}
+\begin{loglogaxis}[width=\linewidth, height=5.6cm, xlabel={$\Np$}, ylabel={$\rho(\Dhat)$},
+   grid=major, legend pos=north west, title={\small spectral radius, $[0,120]$}]
+  \addplot+[OIverm, mark=square*] table[x=np, y=rho] {data/rho1.dat};
+  \addlegendentry{single domain}
+  \addplot+[OIblue, solid, mark=*] table[x=np, y=rho] {data/rho4.dat};
+  \addlegendentry{multidomain, $\Nc=4$}
+  \addplot+[OIgreen, dotted, mark=triangle*] table[x=np, y=rho] {data/rho8.dat};
+  \addlegendentry{multidomain, $\Nc=8$}
+  \addplot[ink!50, domain=10:66, thick, dashed, samples=2] {0.00479488*(x/6)^4};
+  \node[font=\scriptsize, ink!70, rotate=48] at (axis cs:22,3.0) {$\propto N^4$};
+  \addplot[ink!50, domain=10:386, thick, dashed, samples=2] {0.0328*(x/10)^2};
+  \node[font=\scriptsize, ink!70, rotate=22] at (axis cs:120,1.9) {$\propto N^2$};
+\end{loglogaxis}
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.43\textwidth}
+\begin{itemize}
+  \item Single domain: $\rho\sim N^4$, so explicit Euler needs $\dt\sim N^{-4}$ (thesis Fig.~5.7 fits $\dt_{\max}\propto N^{-3.8}$).
+  \item<2-> Dense $N\times N$ operator: $O(N^2)$ per line, $O(N^3)$ to factor.
+  \item<3-> Fixed $\Nc$, more subdomains: $\rho\sim h^{-2}$, \alert{like finite differences}, but with spectral-order local accuracy.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}

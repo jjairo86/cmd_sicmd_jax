@@ -1,0 +1,101 @@
+% ======================================================================
+\section{Full tensor diffusion in flux form}
+
+\begin{frame}{\code{TensorCMD}: any symmetric $D(\symbf{x})$}
+\[
+  \partial_t E = \frac{1}{\varphi}\,\nabla\!\cdot\!\big(\varphi\,D(\symbf{x})\nabla E\big) + \frac{f}{\tau_E},
+  \qquad D = D_f\,ff^{\mathsf{T}} + D_s\,ss^{\mathsf{T}} + D_n\,nn^{\mathsf{T}} .
+\]
+\pause
+Conservative (flux) form, evaluated as written:
+\[
+  g_j = \partial_j E,\qquad q_i = \sum_j (\varphi D)_{ij}\,g_j,\qquad \operatorname{div} = \sum_i \partial_i q_i .
+\]
+\pause
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{block}{Why flux form}
+\begin{itemize}
+  \item no derivatives of $D$ or $\varphi$ needed
+  \item all 6 off-diagonal/diagonal couplings included
+  \item exactly 6 windowed $D1$ products
+\end{itemize}
+\end{block}
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{block}{Storage}
+$\varphi D$ precomputed as a $(6,n_x,n_y,n_z)$ array in the order \code{xx, yy, zz, xy, xz, yz}.
+\end{block}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{The six products and their boundary treatment}
+\centering
+\begin{tikzpicture}[node distance=4mm and 9mm, every node/.style={font=\footnotesize}]
+  \node[box=ink] (E) {$E$\\ interior};
+  \node[box=OIblue, right=of E, yshift=9mm] (gx) {$\partial_x E$};
+  \node[box=OIblue, right=of E] (gy) {$\partial_y E$};
+  \node[box=OIblue, right=of E, yshift=-9mm] (gz) {$\partial_z E$};
+  \node[box=OIgreen, right=of gy, text width=2.3cm] (q) {$q_i = \sum_j(\varphi D)_{ij}g_j$\\ point-wise};
+  \node[box=OIverm, right=of q, yshift=9mm] (dx) {$\partial_x q_x$};
+  \node[box=OIverm, right=of q] (dy) {$\partial_y q_y$};
+  \node[box=OIverm, right=of q, yshift=-9mm] (dz) {$\partial_z q_z$};
+  \node[box=ink, right=of dy] (s) {$\frac{1}{\varphi}\sum$};
+  \foreach \a in {gx,gy,gz} { \draw[flow] (E) -- (\a); \draw[flow] (\a) -- (q); }
+  \foreach \a in {dx,dy,dz} { \draw[flow] (q) -- (\a); \draw[flow] (\a) -- (s); }
+  \onslide<2->{\node[OIblue, below=11mm of gz, text width=3.4cm, align=center] (lb) {\code{ops\_d1}: ends rebuilt\\ from no-flux $P$};}
+  \onslide<3->{\node[OIverm, below=11mm of dz, text width=3.6cm, align=center] (lr) {\code{\_d1\_zero\_ends}: ends of $q$\\ padded with \textbf{zero}};}
+\end{tikzpicture}
+
+\vspace{2mm}
+\onslide<3->{\small Zero flux at both ends of each line is the condition $\symbf{n}\cdot D\nabla E=0$ on the box faces; the phase field already makes the flux vanish there.}
+\onslide<4->{\small\ Away from the faces, \code{TensorCMD} reduces to \code{AnisotropicCMD}.}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}[fragile]{Code: \code{diffusion\_term} and the zero-end derivative}
+\begin{lstlisting}
+def _d1_zero_ends(grid, dtype):
+    def apply(v, axis):
+        v = jnp.moveaxis(v, axis, -1)
+        full = @@jnp.pad(v, [(0, 0)] * (v.ndim - 1) + [(1, 1)])@@     # q = 0 at both ends
+        w = jnp.take(full, win, axis=-1).reshape(full.shape[:-1] + (ni, nc))
+        return jnp.moveaxis((w @ d1i_t).reshape(v.shape), -1, axis)
+    return apply
+
+def diffusion_term(self, e):
+    g = [d1(e, ax) for ax, d1 in enumerate(self._d1)]          # 3 products
+    div = 0.0
+    for i in range(3):
+        qi = sum(self._pd[_IJ[i, j]] * g[j] for j in range(3))
+        div = div + self._d1z[i](qi, i)                        # 3 products
+    return div * self.inv_phi
+\end{lstlisting}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}[fragile]{Stability limit by power iteration: \code{max\_stable\_dt}}
+\begin{columns}[c]
+\begin{column}{0.52\textwidth}
+\begin{lstlisting}
+op = jax.jit(lambda v: self.mask * self.diffusion_term(v))
+v  = random * self.mask
+for _ in range(n_iter):            # 60
+    w = op(v)
+    lam = norm(w) / norm(v)
+    v = w / norm(w)
+return safety * 2.0 / lam          # safety 0.9
+\end{lstlisting}
+\end{column}
+\begin{column}{0.45\textwidth}
+\begin{itemize}
+  \item Explicit Euler needs $\dt<2/|\lambda_{\max}|$ of the masked operator.
+  \item<2-> With variable $D$ and $\varphi$ the spectrum is no longer known in closed form; power iteration on the jitted operator costs $\approx60$ steps.
+  \item<3-> The operator is not exactly symmetric: an estimate, hence the safety factor; the reaction may need smaller $\dt$.
+  \item<4-> The NIfTI example uses $\dt=\min(\text{estimate},\,0.05)$ unless \code{--dt} is given.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}

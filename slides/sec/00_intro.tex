@@ -1,0 +1,153 @@
+% ======================================================================
+\begin{frame}{Roadmap}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{enumerate}
+  \item The problem and the package at a glance
+  \item Chebyshev--Lobatto collocation
+  \item The overlapping multidomain grid and $\Dhat$
+  \item Matrix-free windowed operators (batched GEMM)
+  \item Time stepping: CMD, SICMD, ADI, stability
+  \item Linear-solver back-ends
+  \item JAX design: \code{jit}, \code{fori\_loop}, devices, precision
+\end{enumerate}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{enumerate}\setcounter{enumi}{7}
+  \item Reaction models (Karma, minimal ventricular)
+  \item Phase field: irregular tissue in a box
+  \item Rotational anisotropy
+  \item Full tensor diffusion in flux form
+  \item NIfTI $\to$ signed distance $\to\varphi$
+  \item LDRB fibres (Bayer 2012)
+  \item The full bidomain model
+  \item Export to XDMF/HDF5
+  \item Benchmarks, tests, open points
+\end{enumerate}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ======================================================================
+\section{The problem and the package}
+
+\begin{frame}{The equations being solved}
+Monodomain reaction--diffusion with only the voltage-like variable diffusing. Everything below is about \alert{applying or inverting the diffusion operator}; the reaction is point-wise.
+\[
+  \partial_t E = \underbrace{\nabla\!\cdot\!\big(D\,\nabla E\big)}_{\text{stiff, linear}}
+   + \underbrace{\frac{f(E,\symbf{n})}{\tau_E}}_{\text{nonlinear, local}},
+  \qquad
+  \partial_t \symbf{n} = \symbf{g}(E,\symbf{n}),
+  \qquad
+  \symbf{n}\cdot D\nabla E = 0 \text{ on } \partial\Omega .
+\]
+\pause
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{block}{Box domains (Ch.~4, MCS 2018)}
+\begin{itemize}
+  \item $\Omega=[a,b]^d$, $d=1,2,3$
+  \item $D=\gamma I$ (scalar)
+  \item CMD and SICMD (+ ADI)
+\end{itemize}
+\end{block}
+\end{column}
+\pause
+\begin{column}{0.5\textwidth}
+\begin{exampleblock}{Irregular, anisotropic (IJMSSC 2018)}
+\begin{itemize}
+  \item tissue embedded in a box via a phase field $\varphi$
+  \item $\partial_t E = \tfrac{1}{\varphi}\nabla\!\cdot(\varphi D(\symbf{x})\nabla E) + f/\tau_E$
+  \item $D(\symbf{x})$ from fibres (rotational rule or LDRB)
+\end{itemize}
+\end{exampleblock}
+\end{column}
+\end{columns}
+
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Package map: modules and data flow}
+\centering\vspace{-2mm}
+\begin{tikzpicture}[node distance=5mm and 6mm, every node/.style={font=\scriptsize}]
+  \node[box=OIblue] (cheb) {\file{chebyshev.py}\\Lobatto, $\Done,\Dtwo$};
+  \node[box=OIblue, right=of cheb] (md) {\file{multidomain.py}\\\code{Grid1D}, $\Dhat$, windows};
+  \node[box=OIblue, right=of md] (sol) {\file{solvers.py}\\5 back-ends};
+  \node[box=OIgreen, right=of sol] (mod) {\file{models.py}\\Karma, MV};
+  \node[box=OIverm, below=7mm of md, xshift=12mm] (int) {\file{integrators.py}\\\code{Simulation}: CMD, SICMD, ADI};
+  \node[box=OIverm, below=7mm of int.south -| cheb.south, anchor=north] (an) {\file{anisotropic.py}\\\code{AnisotropicCMD}};
+  \node[box=OIverm, right=of an] (ten) {\file{tensor\_cmd.py}\\\code{TensorCMD}};
+  \node[box=OIpurple, right=of ten] (fib) {\file{fibres.py}\\LDRB, tensors};
+  \node[box=OIpurple, right=of fib] (nif) {\file{nifti.py}\\mask$\to d\to\varphi$};
+  \node[box=OIorange, below=5mm of ten] (exp) {\file{export.py}\\XDMF + HDF5};
+  \node[box=OIverm, below=5mm of an] (bd) {\file{bidomain.py}\\\code{Bidomain}, FDM + GMRES};
+  \draw[flow] (cheb) -- (md);
+  \draw[flow] (md.south) -- (int.north -| md.south);
+  \draw[flow] (sol.south) -- (int.north -| sol.south);
+  \draw[flow] (mod.south) |- (int.east);
+  \draw[flow] (int.south) -- ++(0,-3mm) -| (an.north);
+  \draw[flow] (int.south) -- ++(0,-3mm) -| (ten.north);
+  \draw[flow] (fib) -- (ten);
+  \draw[flow] (nif.south) to[bend left=25] ([xshift=4mm]ten.south);
+  \draw[flow, dashed] ([xshift=-4mm]ten.south) -- ([xshift=-4mm]exp.north);
+  \draw[flow] (int.west) -- (int.west -| bd.west) ++(-3mm,0) coordinate (bk) (int.west) -- (bk) |- (bd.west);
+\end{tikzpicture}
+
+\vspace{1mm}
+{\small
+\textcolor{OIblue}{\rule{8pt}{8pt}} spatial operators \quad
+\textcolor{OIverm}{\rule{8pt}{8pt}} time integrators \quad
+\textcolor{OIgreen}{\rule{8pt}{8pt}} kinetics \quad
+\textcolor{OIpurple}{\rule{8pt}{8pt}} geometry \& fibres \quad
+\textcolor{OIorange}{\rule{8pt}{8pt}} output}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}[fragile]{Using it: the whole API in eight lines}
+\vspace{-3mm}
+\begin{lstlisting}
+import jax.numpy as jnp
+import cmdjax as cj                       # enables float64 on import
+
+gx = cj.Grid1D(0.0, 120.0, ni=35, nc=4)   # 35 subdomains x 4 Lobatto pts -> 72 pts
+gy = cj.Grid1D(0.0, 120.0, ni=35, nc=4)
+sim = cj.Simulation([gx, gy], cj.Karma(re=0.9), dt=0.1,
+                    method="sicmd", adi="pr", solver="dense")
+X, Y = sim.coords()                       # interior nodes = the unknowns
+state = (jnp.asarray(e0(X)), jnp.full(sim.shape, 0.5))
+state, snaps = sim.run(state, t_end=1000.0, save_every=50.0)
+E_full = sim.full(state[0])               # add the no-flux end values back
+\end{lstlisting}
+\pause
+\begin{itemize}\small
+  \item One \code{Grid1D} per axis; the tensor product gives 2-D/3-D.
+  \item The state is a \alert{tuple of arrays of interior values} (voltage first).
+  \item The same script runs on CPU, GPU or TPU: only the JAX install changes.
+\end{itemize}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Design principles}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{enumerate}
+  \item<1-> \textbf{Set-up in NumPy/SciPy, time loop in JAX.}\\
+  {\small Grids, $\Dhat$, factorisations, LDRB, distance transforms run once on the host in float64.}
+  \item<2-> \textbf{No sparse formats in the hot loop.}\\
+  {\small Block-sparse products are written as gathers + small dense GEMMs.}
+  \item<3-> \textbf{Factor once.}\\
+  {\small Fixed $\dt$ $\Rightarrow$ $I-c\Dhat$ never changes.}
+\end{enumerate}
+\end{column}
+\begin{column}{0.5\textwidth}
+\begin{enumerate}\setcounter{enumi}{3}
+  \item<4-> \textbf{Batch everything.}\\
+  {\small ADI solves all grid lines of one direction in one call.}
+  \item<5-> \textbf{Pure step function.}\\
+  {\small \code{state -> state}, jitted, looped with \code{lax.fori\_loop}.}
+  \item<6-> \textbf{Axis-generic kernels.}\\
+  {\small Every operator takes \code{(v, axis)}: one grid object serves every dimension.}
+\end{enumerate}
+\end{column}
+\end{columns}
+\end{frame}

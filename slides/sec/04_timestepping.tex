@@ -1,0 +1,386 @@
+% ======================================================================
+\section{Time stepping: CMD, SICMD and ADI}
+
+\begin{frame}{Semi-discrete system}
+After collocation on the interior nodes (method of lines):
+\[
+  \dot{V} = \gamma\,\Delta_h V + R_V(V,\symbf{n}),\qquad \dot{\symbf{n}} = \symbf{g}(V,\symbf{n}),
+  \qquad \Delta_h = \textstyle\sum_i \Dhat_{(i)} .
+\]
+\pause
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{block}{Two sources of stiffness}
+\begin{itemize}
+  \item diffusion: eigenvalues in $[-\gamma\rho,0]$, $\rho=\rho(\Delta_h)\sim h^{-2}$ (multidomain)
+  \item reaction: upstroke rate $\kappa=\max|\partial_E f|/\tau_E$
+\end{itemize}
+\end{block}
+\end{column}
+\pause
+\begin{column}{0.48\textwidth}
+\begin{exampleblock}{Treatment in \texttt{cmdjax}}
+\begin{itemize}
+  \item reaction and gates: always explicit Euler (point-wise, cheap)
+  \item diffusion: explicit (\alert{CMD}) or implicit (\alert{SICMD}), with ADI in 2-D/3-D
+\end{itemize}
+\end{exampleblock}
+\end{column}
+\end{columns}
+\pause
+\vfill\centering\small\fcolorbox{OIorange}{OIorange!15}{Test equation (thesis Sec.~4.5, eq.~4.16 with $\rho\to\kappa$): \ $u_t = u_{xx} - \kappa u$, \ no-flux BCs.}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}[fragile]{CMD: explicit Euler on everything (eq.~4.5)}
+\[
+  V^{n+1} = V^n + \dt\big(\gamma\,\Delta_h V^n + R_V(V^n)\big),\qquad
+  \symbf{n}^{n+1} = \symbf{n}^n + \dt\,\symbf{g}(V^n,\symbf{n}^n).
+\]
+\begin{lstlisting}
+if self.method == "cmd":
+    v_new = v + dt * (dcoef * self.laplacian(v) + rates[0])
+\end{lstlisting}
+\pause
+Linear test equation, eigenpair $\Dhat v=\lambda v$ with $\lambda\in[-\rho,0]$:
+\[
+  G_{\mathrm{CMD}} = 1 + \dt(\gamma\lambda - \kappa)
+  \quad\Longrightarrow\quad
+  |G|\le1 \iff \dt \le \frac{2}{\gamma\rho+\kappa}\ \ (\text{eq.~4.19}).
+\]
+\pause
+\begin{itemize}
+  \item Cost per step: one windowed product per axis, plus point-wise kinetics.
+  \item Diffusion limit: $\dt_{\max}=2/(\gamma\rho)$ with $\rho\sim\Nc^4/\ell^2$.
+\end{itemize}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{CMD stability limit from the actual spectra}
+\begin{columns}[c]
+\begin{column}{0.56\textwidth}
+\begin{tikzpicture}
+\begin{loglogaxis}[width=\linewidth, height=6cm, xlabel={mean spacing $h=(b-a)/(\Np-1)$},
+  ylabel={$\dt_{\max}=2/(\gamma\rho)$}, grid=major, legend pos=south east,
+  title={\small Karma, $\gamma=1.171$, $[0,120]$}]
+  \addplot table[x=h, y=dtcmd] {data/rho4.dat};  \addlegendentry{$\Nc=4$}
+  \addplot table[x=h, y=dtcmd] {data/rho6.dat};  \addlegendentry{$\Nc=6$}
+  \addplot table[x=h, y=dtcmd] {data/rho8.dat};  \addlegendentry{$\Nc=8$}
+  \addplot table[x=h, y=dtcmd] {data/rho12.dat}; \addlegendentry{$\Nc=12$}
+  \only<2->{\addplot[only marks, mark=*, mark size=3.5pt, OIorange, forget plot] coordinates {(1.690,0.730)};
+  \node[anchor=west, font=\scriptsize, fill=white, inner sep=1pt] at (axis cs:1.75,0.55) {$72$ pts: $0.73$};}
+\end{loglogaxis}
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.42\textwidth}
+\begin{itemize}
+  \item Slope 2 at fixed $\Nc$: $\dt_{\max}\propto h^2$.
+  \item For the same $h$, larger $\Nc$ costs about $\Nc^2$ in $\dt$ (clustered nodes).
+  \item<2-> README grid ($\Ni=35$, $\Nc=4$, $\Np=72$): $\dt_{\max}\approx0.73$.
+  \item<3-> $\Ni=10$, $\Nc=16$ ($\Np=142$): $\dt_{\max}\approx0.016$.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Animation: CMD just below and just above the limit}
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=2 by 1, horizontal sep=1.6cm}, width=0.47\textwidth, height=5.0cm,
+  xmin=0, xmax=120, ymin=-1.5, ymax=4.5, xlabel={$x$}, grid=major, restrict y to domain=-50:50]
+\nextgroupplot[title={\small $\dt=0.70<0.73$: stable}, ylabel={$E$}]
+  \only<1>{\addplot[OIblue, very thick, mark=none] table[x=x, y=f0] {data/unstable_70.dat};}
+  \only<2>{\addplot[OIblue, very thick, mark=none] table[x=x, y=f1] {data/unstable_70.dat};}
+  \only<3>{\addplot[OIblue, very thick, mark=none] table[x=x, y=f2] {data/unstable_70.dat};}
+  \only<4>{\addplot[OIblue, very thick, mark=none] table[x=x, y=f3] {data/unstable_70.dat};}
+  \only<5>{\addplot[OIblue, very thick, mark=none] table[x=x, y=f4] {data/unstable_70.dat};}
+  \only<6>{\addplot[OIblue, very thick, mark=none] table[x=x, y=f5] {data/unstable_70.dat};}
+\nextgroupplot[title={\small $\dt=0.80>0.73$: unstable}]
+  \only<1>{\addplot[OIverm, very thick, mark=none] table[x=x, y=f0] {data/unstable_80.dat};}
+  \only<2>{\addplot[OIverm, very thick, mark=none] table[x=x, y=f1] {data/unstable_80.dat};}
+  \only<3>{\addplot[OIverm, very thick, mark=none] table[x=x, y=f2] {data/unstable_80.dat};}
+  \only<4>{\addplot[OIverm, very thick, mark=none] table[x=x, y=f3] {data/unstable_80.dat};}
+  \only<5>{\addplot[OIverm, very thick, mark=none] table[x=x, y=f4] {data/unstable_80.dat};}
+  \only<6>{\addplot[OIverm, very thick, mark=none] table[x=x, y=f5] {data/unstable_80.dat};}
+\end{groupplot}
+\end{tikzpicture}
+
+\vspace{1mm}
+{\small Steps
+\only<1>{\textbf{0}}\only<2>{\textbf{4}}\only<3>{\textbf{8}}\only<4>{\textbf{12}}\only<5>{\textbf{15}}\only<6>{\textbf{17}}
+of explicit Euler. The highest mode of $\Dhat$ has $|G|=|1-\dt\gamma\rho|\approx1.19$ and grows from round-off near the steep front.}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}[fragile]{SICMD: implicit diffusion, explicit reaction (eq.~4.7)}
+\[
+  \big(I - \dt\,\gamma\,\Dhat\big)\,V^{n+1} = V^n + \dt\,R_V(V^n),\qquad
+  \symbf{n}^{n+1} = \symbf{n}^n + \dt\,\symbf{g}(V^n,\symbf{n}^n).
+\]
+\begin{lstlisting}
+elif len(self.grids) == 1:
+    v_new = self._solves[0](v + dt * rates[0], 0)       # prefactored (I - c D2hat)^-1
+\end{lstlisting}
+\pause
+Test equation (eq.~4.17): \ $G_{\mathrm{SICMD}} = \dfrac{1-\kappa\dt}{1-\dt\gamma\lambda}$, \ $\lambda\le0$.
+\pause
+\begin{itemize}
+  \item $|1-\dt\gamma\lambda|^{-1}\le1$ for every $\lambda\le0$: diffusion is unconditionally stable.
+  \item Stability limited by the reaction alone: $\dt < 2/\kappa$.
+  \item<4-> \alert{Stable does not mean accurate}: the thesis gets meaningful pulses up to $\dt\approx3$, while the stability bound is $\approx7.4$.
+\end{itemize}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Amplification factors on the diffusion spectrum}
+\begin{columns}[c]
+\begin{column}{0.58\textwidth}
+\begin{tikzpicture}
+\begin{axis}[width=\linewidth, height=6cm, xlabel={$z=\dt\,\gamma\lambda$}, ylabel={$G(z)$},
+  xmin=-6, xmax=0, ymin=-1.6, ymax=1.15, grid=major, legend pos=south west, samples=200]
+  \addplot[ink!40, thick, forget plot, domain=-6:0] {1};
+  \addplot[ink!40, thick, forget plot, domain=-6:0] {-1};
+  \addplot[OIverm, very thick, dashed, domain=-2.6:0] {1+x};  \addlegendentry{explicit: $1+z$}
+  \only<2->{\addplot[OIblue, very thick, domain=-6:0] {1/(1-x)}; \addlegendentry{implicit: $1/(1-z)$}}
+  \only<3->{\addplot[OIgreen, very thick, dotted, domain=-6:0] {(1+x/2)/(1-x/2)}; \addlegendentry{trapezoidal / ADI: $\frac{1+z/2}{1-z/2}$}}
+  \only<1>{\fill[OIverm, opacity=0.12] (axis cs:-6,-1.6) rectangle (axis cs:-2,1.15);
+           \node[OIverm, font=\scriptsize] at (axis cs:-4,0.6) {unstable for CMD};}
+\end{axis}
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.4\textwidth}
+\begin{itemize}
+  \item<1-> CMD: only $z\ge-2$.
+  \item<2-> SICMD: $0<G\le1$ everywhere, and $G\to0$ for stiff modes (L-stable): high modes are damped.
+  \item<3-> Trapezoidal factors ($G\to-1$): stable but stiff modes \emph{oscillate}; relevant to the PR/Douglas half steps.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Animation: a Karma pulse with SICMD ($\dt=0.5$) vs CMD ($\dt=0.05$)}
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.9\textwidth, height=5.2cm, xmin=0, xmax=120, ymin=-0.3, ymax=3.3,
+  xlabel={$x$}, ylabel={$E$}, grid=major, legend pos=north east]
+  \only<1>{
+    \addplot[OIblue, very thick, mark=none] table[x=x, y=t0] {data/pulse_cmd.dat};
+    \addplot[OIverm, very thick, dashed, mark=none] table[x=x, y=t0] {data/pulse_sicmd.dat};
+    \legend{CMD $\dt=0.05$, SICMD $\dt=0.5$}
+    \node[font=\small, anchor=north west] at (axis cs:3,3.2) {$t=0$};}
+  \only<2>{
+    \addplot[OIblue, very thick, mark=none] table[x=x, y=t25] {data/pulse_cmd.dat};
+    \addplot[OIverm, very thick, dashed, mark=none] table[x=x, y=t25] {data/pulse_sicmd.dat};
+    \legend{CMD $\dt=0.05$, SICMD $\dt=0.5$}
+    \node[font=\small, anchor=north west] at (axis cs:3,3.2) {$t=25$};}
+  \only<3>{
+    \addplot[OIblue, very thick, mark=none] table[x=x, y=t50] {data/pulse_cmd.dat};
+    \addplot[OIverm, very thick, dashed, mark=none] table[x=x, y=t50] {data/pulse_sicmd.dat};
+    \legend{CMD $\dt=0.05$, SICMD $\dt=0.5$}
+    \node[font=\small, anchor=north west] at (axis cs:3,3.2) {$t=50$};}
+  \only<4>{
+    \addplot[OIblue, very thick, mark=none] table[x=x, y=t75] {data/pulse_cmd.dat};
+    \addplot[OIverm, very thick, dashed, mark=none] table[x=x, y=t75] {data/pulse_sicmd.dat};
+    \legend{CMD $\dt=0.05$, SICMD $\dt=0.5$}
+    \node[font=\small, anchor=north west] at (axis cs:3,3.2) {$t=75$};}
+  \only<5>{
+    \addplot[OIblue, very thick, mark=none] table[x=x, y=t100] {data/pulse_cmd.dat};
+    \addplot[OIverm, very thick, dashed, mark=none] table[x=x, y=t100] {data/pulse_sicmd.dat};
+    \legend{CMD $\dt=0.05$, SICMD $\dt=0.5$}
+    \node[font=\small, anchor=north west] at (axis cs:3,3.2) {$t=100$};}
+  \only<6>{
+    \addplot[OIblue, very thick, mark=none] table[x=x, y=t125] {data/pulse_cmd.dat};
+    \addplot[OIverm, very thick, dashed, mark=none] table[x=x, y=t125] {data/pulse_sicmd.dat};
+    \legend{CMD $\dt=0.05$, SICMD $\dt=0.5$}
+    \node[font=\small, anchor=north west] at (axis cs:3,3.2) {$t=125$};}
+\end{axis}
+\end{tikzpicture}
+
+{\small $[0,120]$, $\Ni=35$, $\Nc=4$, Karma Table~4.1, stimulus $E=3$ on $x<10$. 10$\times$ larger step, slightly slower front (splitting error).}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Animation (\code{animate} package): the full pulse, $t=0\ldots300$}
+\centering
+\begin{animateinline}[controls, loop, autoplay, poster=first]{10}
+\multiframe{51}{iT=0+6}{%
+\begin{tikzpicture}
+\begin{axis}[width=0.9\textwidth, height=5.4cm, xmin=0, xmax=120, ymin=-0.3, ymax=3.3,
+  xlabel={$x$}, grid=major, legend pos=north east, legend columns=3]
+  \addplot[OIblue, very thick, mark=none] table[x=x, y=e\iT] {data/anim_cmd.dat};
+  \addplot[OIverm, very thick, dashed, mark=none] table[x=x, y=e\iT] {data/anim_sicmd.dat};
+  \addplot[OIgreen, very thick, dotted, mark=none] table[x=x, y expr=4*\thisrow{n\iT}] {data/anim_cmd.dat};
+  \legend{$E$ CMD $\dt{=}0.05$, $E$ SICMD $\dt{=}0.5$, $4n$ CMD}
+  \node[font=\small, anchor=north west, fill=white] at (axis cs:3,3.2) {$t=\iT$};
+\end{axis}
+\end{tikzpicture}}
+\end{animateinline}
+
+{\small Plays in Acrobat Reader, Okular or PDF-XChange (JavaScript); other viewers show the first frame. The gate $n$ rises behind the front (refractory tail) and the front stops at the no-flux wall.}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Stable is not accurate: front position vs $\dt$}
+\begin{columns}[c]
+\begin{column}{0.5\textwidth}
+\centering
+\begin{tabular}{@{}lcc@{}}
+\toprule
+method & $\dt$ & front at $t=60$ \\
+\midrule
+CMD (reference) & 0.05 & 28.3 \\
+SICMD & 0.1 & 27.2 \\
+SICMD & 0.5 & 24.9 \\
+SICMD & 1.0 & 24.9 \\
+SICMD & 2.0 & 21.5 \\
+SICMD & 3.0 & \alert{no propagation} \\
+\bottomrule
+\end{tabular}
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{itemize}
+  \item Same grid as the previous slide; front = last node with $E>1$ (resolution $\approx h\approx1.7$).
+  \item First-order splitting of a stiff upstroke: the explicit reaction under-resolves the excitation, so the front lags and finally fails.
+  \item Consistent with thesis Sec.~4.5: stability bound $\approx7.4$, physically meaningful up to $\dt\approx3$.
+\end{itemize}
+\end{column}
+\end{columns}
+\vfill
+{\scriptsize These runs were computed for this deck with a NumPy transcription of the package's grid, $\Dhat$ and Karma kinetics.}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{From 1-D to 2-D/3-D: alternating direction implicit}
+\begin{columns}[c]
+\begin{column}{0.4\textwidth}
+\centering
+\begin{tikzpicture}[scale=0.5]
+  \foreach \i in {0,...,7} \foreach \j in {0,...,7} \node[pt=ink!25, minimum size=4pt] at (\i,\j) {};
+  \only<2,4>{\foreach \j in {0,...,7} \draw[OIblue, line width=2.4pt, opacity=0.85] (-0.3,\j) -- (7.3,\j);
+    \node[OIblue, font=\small] at (3.5,-1.1) {implicit in $x$: $n_y$ line solves};}
+  \only<3,5>{\foreach \i in {0,...,7} \draw[OIverm, line width=2.4pt, opacity=0.85] (\i,-0.3) -- (\i,7.3);
+    \node[OIverm, font=\small] at (3.5,-1.1) {implicit in $y$: $n_x$ line solves};}
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.58\textwidth}
+A 2-D implicit step would need $(I - c\,(\Dhat_x\oplus\Dhat_y))^{-1}$: a large banded matrix of bandwidth $\sim n$.
+\pause
+\begin{itemize}
+  \item ADI factors it into 1-D operators along grid lines.
+  \item Each 1-D matrix $I-c\Dhat$ is the \emph{same} for every line $\Rightarrow$ factor once, solve all lines as one batch.
+  \item<4-> One step = one sweep per direction (overlays 2--5 show two steps).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Three splittings: \code{adi="pr"}, \code{"douglas"}, \code{"lod"}}
+With $L_i=\gamma\,\Dhat_{(i)}$ and $R=R_V(V^n)$:
+\begin{block}{Peaceman--Rachford (2-D only)}
+\vspace{-3mm}
+\begin{align*}
+  (I-\tfrac{\dt}{2}L_x)\,V^{*}   &= (I+\tfrac{\dt}{2}L_y)\,V^n + \tfrac{\dt}{2}R \\
+  (I-\tfrac{\dt}{2}L_y)\,V^{n+1} &= (I+\tfrac{\dt}{2}L_x)\,V^{*} + \tfrac{\dt}{2}R
+\end{align*}
+\end{block}
+\pause
+\begin{columns}[T]
+\begin{column}{0.56\textwidth}
+\begin{block}{Douglas--Gunn (any $d$)}
+\vspace{-3mm}
+\begin{align*}
+  (I-\tfrac{\dt}{2}L_1)W_1 &= \big(I+\tfrac{\dt}{2}L_1+\dt\textstyle\sum_{i>1}L_i\big)V^n + \dt R\\
+  (I-\tfrac{\dt}{2}L_i)W_i &= W_{i-1}-\tfrac{\dt}{2}L_iV^n,\quad V^{n+1}=W_d
+\end{align*}
+\end{block}
+\end{column}
+\pause
+\begin{column}{0.41\textwidth}
+\begin{block}{LOD / Yanenko (any $d$)}
+\vspace{-3mm}
+\begin{align*}
+  (I-\dt L_1)V^{(1)} &= V^n+\dt R\\
+  (I-\dt L_i)V^{(i)} &= V^{(i-1)}
+\end{align*}
+\end{block}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Douglas--Gunn is an approximate factorisation (delta form)}
+Write $W_i = V^n+\Delta_i$ and $h=\dt/2$. The two Douglas equations become
+\[
+  (I-hL_1)\Delta_1 = \dt\big(\textstyle\sum_i L_i V^n + R\big),\qquad
+  (I-hL_i)\Delta_i = \Delta_{i-1},
+\]
+\pause
+so that
+\[
+  \boxed{\ \prod_{i=1}^{d}\big(I-\tfrac{\dt}{2}L_i\big)\,(V^{n+1}-V^n) = \dt\big(\Delta_h^\gamma V^n + R\big)\ }
+\]
+\pause
+\begin{itemize}
+  \item Expanding the product: the trapezoidal rule for diffusion plus the error $\tfrac{\dt^2}{4}\sum_{i<j}L_iL_j(V^{n+1}-V^n)=O(\dt^3)$
+    $\Rightarrow$ second order in the diffusion.
+  \item Commuting, negative semi-definite factors (tensor product of the same 1-D spectra) $\Rightarrow$ unconditionally stable for
+    the diffusion in any $d$. PR's 3-D analogue is not; hence \code{"douglas"} is the 3-D default.
+  \item<4-> With explicit Euler on $R$, the overall scheme is first order in $\dt$ when the reaction dominates.
+\end{itemize}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}[fragile]{ADI in code: every sweep is one batched solve}
+\begin{lstlisting}
+elif self.adi == "pr":
+    h = 0.5 * dt
+    vs    = sx(v  + h * dcoef * d2y(v, 1)  + h * rates[0], 0)   # implicit x, explicit y
+    v_new = sy(vs + h * dcoef * d2x(vs, 0) + h * rates[0], 1)   # implicit y, explicit x
+elif self.adi == "douglas":
+    lv = [dcoef * d2(v, ax) for ax, d2 in enumerate(self._d2)]
+    w  = v + dt * rates[0] + dt * sum(lv[1:]) + h * lv[0]
+    w  = self._solves[0](w, 0)
+    for ax in range(1, len(self.grids)):
+        w = self._solves[ax](w - h * lv[ax], ax)
+\end{lstlisting}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\small
+\begin{itemize}
+  \item \code{c = dt*gamma/2} for PR and Douglas, \code{dt*gamma} for LOD and 1-D.
+  \item The reaction is split evenly between the two PR half steps.
+\end{itemize}
+\end{column}
+\begin{column}{0.48\textwidth}\small
+\begin{itemize}
+  \item The Python \code{for} over axes is unrolled at trace time: $d$ solves in the compiled graph.
+  \item Gates: \code{s + dt*r}, same for all methods.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ----------------------------------------------------------------------
+\begin{frame}{Summary of the time integrators}
+\centering
+\renewcommand{\arraystretch}{1.25}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+ & dims & diffusion & order (diff.) & stability (diff.) & solves / step\\
+\midrule
+CMD & 1--3 & explicit & 1 & $\dt\le2/(\gamma\rho)$ & 0\\
+SICMD 1-D & 1 & implicit Euler & 1 & unconditional & 1\\
+\code{pr} & 2 & PR ADI & 2 & unconditional & 2\\
+\code{douglas} & 1--3 & Douglas--Gunn & 2 & unconditional & $d$\\
+\code{lod} & 1--3 & Yanenko & 1 & unconditional & $d$\\
+\bottomrule
+\end{tabular}
+
+\vspace{3mm}
+\begin{itemize}
+  \item Defaults: \code{pr} in 2-D, \code{douglas} in 3-D. In all cases the reaction limits $\dt<2/\kappa$.
+  \item The Karma spiral runs stably with SICMD at $\dt=3.5$ on $150^2$, as in the thesis (README).
+\end{itemize}
+\end{frame}
