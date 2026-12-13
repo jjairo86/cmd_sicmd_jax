@@ -6,6 +6,7 @@ ms/step (after compilation) and the GMRES iterations of one solve of each
 system with each preconditioner.
 
     python examples/benchmark_bidomain.py --ni 60 --nc 4
+    python examples/benchmark_bidomain.py --extrapolate --every 2 --tol 1e-6
 """
 from __future__ import annotations
 
@@ -38,6 +39,11 @@ def main():
     p.add_argument("--dt", type=float, default=0.25)
     p.add_argument("--steps", type=int, default=40)
     p.add_argument("--iters", action="store_true", help="also count GMRES iterations")
+    p.add_argument("--tol", type=float, default=1e-6, help="GMRES relative tolerance")
+    p.add_argument("--restart", type=int, default=30, help="GMRES restart length")
+    p.add_argument("--extrapolate", action="store_true",
+                   help="extrapolated initial guess for u_e (decoupled schemes)")
+    p.add_argument("--every", type=int, default=1, help="solve u_e every k steps (decoupled)")
     args = p.parse_args()
     L = 120.0
     gs = [cj.Grid1D(0.0, L, args.ni, args.nc), cj.Grid1D(0.0, L, args.ni, args.nc)]
@@ -51,11 +57,14 @@ def main():
         e0 = 2.0 * np.exp(-((X - 0.3 * L) ** 2 + (Y - 0.5 * L) ** 2) / 30.0)
         for scheme, par in (("decoupled", "explicit"), ("decoupled", "implicit"), ("coupled", "implicit")):
             dt = args.dt
-            sim = Bidomain(gs, model, dt, si, se, phi=phi, sigma_bath=bath, scheme=scheme, parabolic=par)
+            kw = dict(phi=phi, sigma_bath=bath, scheme=scheme, parabolic=par, tol=args.tol,
+                      restart=args.restart)
+            if scheme == "decoupled":
+                kw.update(extrapolate=args.extrapolate, solve_every=args.every)
+            sim = Bidomain(gs, model, dt, si, se, **kw)
             if par == "explicit":
                 dt = min(dt, sim.max_stable_dt())
-                sim = Bidomain(gs, model, dt, si, se, phi=phi, sigma_bath=bath, scheme=scheme,
-                               parabolic=par)
+                sim = Bidomain(gs, model, dt, si, se, **kw)
             st = sim.initial_state(e0, 0.0)
             st, _ = sim.run(st, 20.0)  # develop a front, compile
             jax.block_until_ready(sim.advance(st, args.steps))

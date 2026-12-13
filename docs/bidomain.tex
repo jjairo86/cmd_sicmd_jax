@@ -438,9 +438,11 @@ insulated disc    & coupled                 & 276 & 194 & 194\\
 For comparison, monodomain SICMD with Peaceman--Rachford on a $152^2$ grid
 costs about 1 ms per step on the same machine (README), so in the box the
 bidomain step costs roughly what one expects from 10--20 extra
-fast-diagonalisation applications. Two observations: the scaling only helps
-in the high-contrast insulated case, so it is the default only there
-(\texttt{precond=None}); and with a phase field the coupled scheme is
+fast-diagonalisation applications. (These timings predate the defaults of
+Section~\ref{sec:cheaper}.) Two observations: the scaling reduces cold-start
+iterations only in the high-contrast insulated case, and even there it is
+slower once warm-started (Section~\ref{sec:cheaper}), so
+\texttt{precond=None} now means plain FDM everywhere; and with a phase field the coupled scheme is
 \emph{cheaper} per step than the decoupled one, because the coupled
 preconditioner treats the two fields together and one warm-started solve
 replaces two.
@@ -460,6 +462,57 @@ next step is a two-level overlapping Schwarz (restricted additive Schwarz)
 preconditioner whose subdomains are the multidomain windows with local dense
 solves, or algebraic multigrid on the assembled sparse operator, which is
 banded with half-bandwidth $n_c-2$ per direction.
+
+\subsection{Cheaper elliptic solves}\label{sec:cheaper}
+In a running simulation, three things matter more than the cold-start count.
+They were measured on the Karma problem above (2-D disc, $62^2$ nodes; 3-D
+sphere, $32^3$ nodes; decoupled scheme, implicit $V$, $\Delta t=0.25$, 4-core
+CPU, float64), against a reference solved to $10^{-12}$. For scale, halving
+$\Delta t$ changes $V$ by 6.7\% and activation times by 1~ms.
+\begin{itemize}
+\item \textbf{FDM rather than scaled FDM.} Warm-started, plain FDM needs 3--4
+  times fewer matvecs per step on insulated tissue (2-D: 116 against 436).
+  It is now the default.
+\item \textbf{Extrapolated initial guess} $2\ue^n-\ue^{n-1}$
+  (\texttt{extrapolate=True}) saves another 35--40\% at no accuracy cost.
+\item \textbf{Tolerance $10^{-6}$} (now the default) instead of $10^{-8}$
+  changes $V$ by about $10^{-5}$ relative. The default restart is now 30: JAX's GMRES orthogonalises against the whole padded restart
+  basis on every iteration, so a long restart costs time even when few
+  iterations are taken.
+\item \textbf{Solving every $k$ steps} (\texttt{solve\_every=k}) with linear
+  extrapolation in time between solves adds an error of about $10^{-3}$ ($k=2$)
+  and $6\times10^{-3}$ ($k=4$) in $V$. Holding $\ue$ fixed instead is four
+  times worse.
+\end{itemize}
+\begin{center}
+\begin{tabular}{llrrr}
+\toprule
+case & configuration & ms/step & matvecs/step & rel.\ error in $V$\\
+\midrule
+2-D insulated & scaled, warm, $10^{-8}$ (old default) & 281 & 436 & $3\times10^{-8}$\\
+2-D insulated & FDM, warm, $10^{-8}$ & 79 & 116 & $3\times10^{-8}$\\
+2-D insulated & FDM, extrapolated, $10^{-6}$ & 31 & 28 & $9\times10^{-6}$\\
+2-D insulated & same, $k=4$ & 19 & 20 & $6\times10^{-3}$\\
+2-D bath & FDM, warm, $10^{-8}$ (old default) & 19 & 14 & $2\times10^{-8}$\\
+2-D bath & FDM, extrapolated, $10^{-6}$ & 19 & 7 & $5\times10^{-6}$\\
+3-D insulated & scaled, warm, $10^{-8}$ (old default) & 649 & 579 & $9\times10^{-9}$\\
+3-D insulated & FDM, extrapolated, $10^{-6}$ & 50 & 39 & $1\times10^{-6}$\\
+3-D bath & FDM, warm, $10^{-8}$ (old default) & 26 & 15 & $7\times10^{-9}$\\
+3-D bath & FDM, extrapolated, $10^{-6}$, restart 20 & 10 & 8 & $2\times10^{-6}$\\
+\bottomrule
+\end{tabular}
+\end{center}
+Activation times matched the reference to the time step in every run without
+$k>1$.
+
+A low-order preconditioner (finite volumes on the Chebyshev nodes with the
+variable $\Sig$, one smoothed-aggregation V-cycle) was also tried. On its own
+it is worse than FDM (311 against 200 cold iterations), because the flux-form
+collocation operator has weak high-frequency modes that a compact stencil does
+not reproduce. Added to FDM it cuts cold iterations to about 70. Once the
+guess is extrapolated, however, FDM alone needs only 25--40 matvecs, and the
+V-cycle cost more than it saved (2-D: 36 against 31~ms; 3-D: 96 against
+50~ms). It is therefore not included.
 
 %======================================================================
 \section{Implementation notes (JAX, GPU)}

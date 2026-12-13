@@ -40,12 +40,22 @@ docs/bidomain/bidomain.pdf, "Limitation").
     python examples/karma_3d_bidomain_nifti_video.py --render-only \\
         --frames bidomain_frames.npz --clip y --ue-cmap RdBu_r --out cut.mp4
 
+    # choose the view interactively (rotate / zoom, then press q or close the
+    # window); the camera is used for both panels and saved to cam.json
+    python examples/karma_3d_bidomain_nifti_video.py --render-only --pick-view \\
+        --camera cam.json --orbit 0 --out picked.mp4
+
+    # re-use the saved camera without opening a window
+    python examples/karma_3d_bidomain_nifti_video.py --render-only --camera cam.json \\
+        --orbit 0 --out picked2.mp4
+
 The stimulus is a ball of ``--stim-radius`` at the apex or at ``--stim-point``;
 ``--s2-time`` resets half the tissue for re-entry, as in the monodomain script.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import tempfile
 import time
 from pathlib import Path
@@ -149,6 +159,45 @@ def simulate(args):
     print("saved frames to", args.frames)
 
 
+# --------------------------------------------------------------- camera
+def camera_to_dict(cam):
+    """Plain-JSON description of a VTK camera (enough to restore it exactly)."""
+    return dict(position=list(cam.position), focal_point=list(cam.focal_point),
+                view_up=list(cam.up), view_angle=float(cam.view_angle),
+                parallel_projection=bool(cam.parallel_projection),
+                parallel_scale=float(cam.parallel_scale))
+
+
+def apply_camera(cam, d):
+    cam.position = d["position"]
+    cam.focal_point = d["focal_point"]
+    cam.up = d["view_up"]
+    cam.view_angle = d.get("view_angle", cam.view_angle)
+    cam.parallel_projection = d.get("parallel_projection", False)
+    if "parallel_scale" in d:
+        cam.parallel_scale = d["parallel_scale"]
+
+
+def pick_camera(args, mesh, scalars, cmap, clim, window_size):
+    """Open an interactive window; return the camera when the user closes it."""
+    import pyvista as pv
+
+    pl = pv.Plotter(window_size=window_size, title="Choose the view, then press q")
+    pl.set_background(args.background)
+    pl.add_mesh(mesh, scalars=scalars, cmap=cmap, clim=clim, smooth_shading=True,
+                specular=0.3, show_scalar_bar=False)
+    pl.add_text("rotate / zoom / pan, then press q (or close) to render",
+                position="upper_edge", font_size=10, color=args.text_color)
+    pl.add_axes(color=args.text_color)
+    pl.camera_position = args.view
+    pl.camera.elevation = args.elevation
+    pl.camera.zoom(args.zoom)
+    pl.show(auto_close=False)
+    cam = camera_to_dict(pl.camera)
+    pl.close()
+    return cam
+
+
 # --------------------------------------------------------------- render
 def render(args):
     import pyvista as pv
@@ -195,6 +244,17 @@ def render(args):
     s_v.point_data["V"] = sample(E[0])
     s_u.point_data["phi_e"] = sample(ue_all[0])
     w, h = args.resolution
+    cam = None
+    if args.pick_view:  # same aspect as one panel, so the framing matches the video
+        preview = surf.copy()  # a mid-movie frame, so the wave is visible while choosing
+        preview.point_data["V"] = sample(E[len(t) // 2])
+        cam = pick_camera(args, preview, "V", args.cmap, (0.0, args.vmax), (max(1, w // 2), h))
+        if args.camera:
+            Path(args.camera).write_text(json.dumps(cam, indent=2))
+            print("saved camera to", args.camera)
+    elif args.camera:
+        cam = json.loads(Path(args.camera).read_text())
+        print("loaded camera from", args.camera)
     pl = pv.Plotter(off_screen=True, window_size=(w, h), shape=(1, 2), border=False)
     pl.set_background(args.background)
     bar = dict(vertical=True, position_x=0.86, position_y=0.2, height=0.6, color=args.text_color,
@@ -212,9 +272,13 @@ def render(args):
                 color=args.text_color)
     pl.link_views()
     pl.subplot(0, 0)
-    pl.camera_position = args.view
-    pl.camera.elevation = args.elevation
-    pl.camera.zoom(args.zoom)
+    if cam is not None:  # linked views: both panels share this camera
+        apply_camera(pl.camera, cam)
+        pl.reset_camera_clipping_range()
+    else:
+        pl.camera_position = args.view
+        pl.camera.elevation = args.elevation
+        pl.camera.zoom(args.zoom)
 
     out = Path(args.out)
     if out.suffix.lower() == ".gif":
@@ -281,6 +345,12 @@ def main():
     r.add_argument("--view", default="xz", help="initial camera: xy, xz, yz, iso")
     r.add_argument("--elevation", type=float, default=20.0)
     r.add_argument("--zoom", type=float, default=1.1)
+    r.add_argument("--pick-view", action="store_true",
+                   help="choose the camera in an interactive window before rendering "
+                        "(starts from --view/--elevation/--zoom; press q to accept)")
+    r.add_argument("--camera", default=None,
+                   help="camera JSON: written after --pick-view, otherwise read and used "
+                        "instead of --view/--elevation/--zoom")
     r.add_argument("--orbit", type=float, default=90.0, help="total camera rotation (deg)")
     r.add_argument("--clip", choices=list("xyz"), default=None, help="cut-away plane normal")
     r.add_argument("--clip-flip", action="store_true", help="keep the other half")

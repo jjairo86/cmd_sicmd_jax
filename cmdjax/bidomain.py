@@ -52,6 +52,21 @@ Time stepping (``scheme=``):
 
 The state is ``(V, *gates, u_e)``: u_e is carried to warm-start the solver.
 Use :meth:`Bidomain.initial_state` to build it.
+
+Cheaper elliptic solves (decoupled scheme, both opt-in):
+
+``extrapolate=True`` starts GMRES from the linear extrapolation
+    2 u_e^n - u_e^{n-1} instead of u_e^n (about 35-40% fewer iterations,
+    no accuracy cost).
+``solve_every=k`` solves for u_e only every k steps and extrapolates
+    linearly in time from the last two solutions in between.  The error
+    grows like k^2 (about 1e-3 relative in V for k = 2 and 6e-3 for k = 4
+    with Karma at dt = 0.25), well below the O(dt) splitting error.
+
+With either option the state carries one extra entry before u_e,
+``(V, *gates, aux, u_e)`` with ``aux = (u_e at the previous solve, u_e at
+the last solve, step counter)``, so ``state[-1]`` is still u_e and the gates
+are ``state[1:-2]`` (use :meth:`Bidomain.gates`).
 """
 from __future__ import annotations
 
@@ -203,10 +218,18 @@ class Bidomain(Simulation):
         (approximately insulated tissue).
     scheme : "decoupled" or "coupled" (see the module docstring).
     parabolic : "implicit" or "explicit" (decoupled scheme only).
-    precond : "scaled" (fast diagonalisation with pointwise conductivity
-        scaling), "fdm" (fast diagonalisation only), "none", or None for
-        "scaled" with an insulated phase-field tissue and "fdm" otherwise.
-    tol, restart, maxiter : GMRES parameters (relative residual tolerance).
+    precond : "fdm" (fast diagonalisation, default), "scaled" (fast
+        diagonalisation with pointwise conductivity scaling) or "none".
+        None means "fdm": in a running simulation "fdm" needs 3-4x fewer
+        matvecs than "scaled" also on insulated phase-field tissue.
+    tol, restart, maxiter : GMRES parameters (relative residual tolerance of
+        the preconditioned system).  tol = 1e-6 changes V by about 1e-5
+        relative to a 1e-12 solve; JAX's GMRES orthogonalises against the
+        whole restart basis every iteration, so a short restart is cheaper.
+    extrapolate : start the elliptic GMRES from 2 u_e^n - u_e^{n-1}
+        (decoupled scheme; adds an entry to the state, see module docstring).
+    solve_every : solve the elliptic problem every k steps and extrapolate
+        u_e linearly in between (decoupled scheme; adds the same entry).
     fdm_basis : "flux" or "d2", see :class:`FastDiagonalization`.
     gauge_weights : weights w for <w, u_e> = 0, or None for phi / sum(phi).
     phi_min : points with phi < phi_min carry no V dynamics (frozen).
@@ -214,8 +237,8 @@ class Bidomain(Simulation):
 
     def __init__(self, grids, model, dt, sigma_i, sigma_e, phi=None, sigma_bath=None,
                  bath_eps=1e-3, scheme="decoupled", parabolic="implicit", precond=None,
-                 tol=1e-8, restart=60, maxiter=10, gauge_weights=None, phi_min=0.005,
-                 fdm_basis="flux", dtype=None):
+                 tol=1e-6, restart=30, maxiter=20, gauge_weights=None, phi_min=0.005,
+                 fdm_basis="flux", extrapolate=False, solve_every=1, dtype=None):
         if len(grids) not in (2, 3):
             raise ValueError("Bidomain needs two or three grids")
         super().__init__(grids, model, dt, method="cmd", dtype=dtype)
@@ -225,12 +248,18 @@ class Bidomain(Simulation):
             raise ValueError("scheme must be 'decoupled' or 'coupled'")
         if self.parabolic not in ("implicit", "explicit"):
             raise ValueError("parabolic must be 'implicit' or 'explicit'")
-        if precond is None:  # scaling pays off only for the high-contrast insulated case
-            precond = "scaled" if (sigma_bath is None and phi is not None) else "fdm"
+        if precond is None:
+            precond = "fdm"
         if precond not in ("scaled", "fdm", "none"):
             raise ValueError("precond must be 'scaled', 'fdm' or 'none'")
         self.precond = precond
         self.tol, self.restart, self.maxiter = float(tol), int(restart), int(maxiter)
+        self.extrapolate, self.solve_every = bool(extrapolate), int(solve_every)
+        if self.solve_every < 1:
+            raise ValueError("solve_every must be >= 1")
+        self.has_aux = self.extrapolate or self.solve_every > 1
+        if self.has_aux and self.scheme != "decoupled":
+            raise ValueError("extrapolate / solve_every need scheme='decoupled'")
         nd, shape, dt_ = len(self.grids), self.shape, self.dtype
         self.ndim = nd
         self._idx = _comp_index(nd)
@@ -345,32 +374,62 @@ class Bidomain(Simulation):
         return (v - self.dt * self.mask * self.l_i(v + u),
                 self.div_k_grad(v, self.k_i) + self.elliptic_op(u))
 
+    def _elliptic_aux(self, v, aux):
+        """u_e for this step and the new aux entry (extrapolate/solve_every)."""
+        up, us, n = aux
+        k = self.solve_every
+
+        def solve(_):
+            x0 = 2.0 * us - up if self.extrapolate else us
+            u = self.solve_elliptic(v, x0)
+            return u, (us, u, n + 1)
+
+        def skip(_):
+            j = (n % k).astype(v.dtype)
+            return us + (j / k) * (us - up), (up, us, n + 1)
+
+        if k == 1:
+            return solve(None)
+        return jax.lax.cond(n % k == 0, solve, skip, None)
+
     def _step(self, state):
         dt = self.dt
-        v, gates, ue = state[0], state[1:-1], state[-1]
+        nx = 2 if self.has_aux else 1
+        v, gates, ue = state[0], state[1:-nx], state[-1]
         rates = self.model.reaction((v,) + tuple(gates))
         m = self.mask
+        aux = ()
+        if self.has_aux:
+            ue_new, a = self._elliptic_aux(v, state[-2])
+            aux = (a,)
         if self.scheme == "coupled":
             rhs = (v + dt * m * rates[0], jnp.zeros_like(v))
             v_new, ue_new = self._gmres(self._cpl_op, rhs, (v, ue), self._m_cpl)
             ue_new = ue_new - jnp.vdot(self.w, ue_new)
         else:
-            ue_new = self.solve_elliptic(v, ue)
+            if not self.has_aux:
+                ue_new = self.solve_elliptic(v, ue)
             if self.parabolic == "explicit":
                 v_new = v + dt * m * (self.l_i(v + ue_new) + rates[0])
             else:
                 rhs = v + dt * m * (self.l_i(ue_new) + rates[0])
                 v_new = self._gmres(self._par_op, rhs, v, self._m_par)
         gates_new = tuple(s + dt * m * r for s, r in zip(gates, rates[1:]))
-        return (v_new,) + gates_new + (ue_new,)
+        return (v_new,) + gates_new + aux + (ue_new,)
 
     # --------------------------------------------------------------- helpers
     def initial_state(self, v, *gates):
-        """State tuple (V, *gates, u_e) with u_e solved from V."""
+        """State tuple (V, *gates, u_e) with u_e solved from V, or
+        (V, *gates, aux, u_e) with ``extrapolate`` / ``solve_every``."""
         v = jnp.asarray(v, self.dtype)
         gates = tuple(jnp.asarray(np.broadcast_to(g, self.shape), self.dtype) for g in gates)
         ue = jax.jit(lambda x: self.solve_elliptic(x))(v)
-        return (v,) + gates + (ue,)
+        aux = ((ue, ue, jnp.zeros((), jnp.int32)),) if self.has_aux else ()
+        return (v,) + gates + aux + (ue,)
+
+    def gates(self, state):
+        """The gate variables of a state (whatever its layout)."""
+        return tuple(state[1:-2] if self.has_aux else state[1:-1])
 
     def elliptic_residual(self, v, ue):
         """Relative residual of div(S grad u_e) = -div(phi s_i grad V) up to a

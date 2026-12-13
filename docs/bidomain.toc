@@ -23,5 +23,6 @@
 \contentsline {subsection}{\numberline {5.3}Measured iteration counts}{6}{subsection.5.3}%
 \contentsline {paragraph}{Cost per step.}{7}{section*.10}%
 \contentsline {paragraph}{Limitation: insulated phase-field tissue.}{7}{section*.11}%
-\contentsline {section}{\numberline {6}Implementation notes (JAX, GPU)}{7}{section.6}%
-\contentsline {section}{\numberline {7}Verification}{8}{section.7}%
+\contentsline {subsection}{\numberline {5.4}Cheaper elliptic solves}{7}{subsection.5.4}%
+\contentsline {section}{\numberline {6}Implementation notes (JAX, GPU)}{8}{section.6}%
+\contentsline {section}{\numberline {7}Verification}{9}{section.7}%

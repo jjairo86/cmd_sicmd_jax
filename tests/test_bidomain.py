@@ -178,3 +178,43 @@ def test_karma_bath_runs():
     assert all(np.isfinite(np.asarray(s)).all() for s in st)
     assert float(st[0].max()) > 1.5  # the wave is propagating
     assert sim.elliptic_residual(st[0], sim.solve_elliptic(st[0], st[-1])) < 1e-6
+
+
+def _karma_disc(**kw):
+    gs = grids2(10, 4, 40.0)
+    probe = Bidomain(gs, cj.Karma(), 0.1, 1.0, 1.0)
+    X, Y = probe.coords()
+    phi = cylinder_phase_field(X, Y, (20.0, 16.0), 12.0, 1.5)
+    sim = Bidomain(gs, cj.Karma(), 0.1, rotated(0.3, 2.0, 0.2), rotated(0.3, 1.2, 0.6),
+                   phi=phi, **kw)  # insulated (sigma_bath=None)
+    e0 = np.where((X - 12) ** 2 + (Y - 16) ** 2 < 25, 2.5, 0.0)
+    st = sim.initial_state(e0, 0.0)
+    st, _ = sim.run(st, 4.0)
+    return sim, st
+
+
+def test_default_precond_is_fdm():
+    sim, _ = _karma_disc()
+    assert sim.precond == "fdm"
+
+
+@pytest.mark.parametrize("opts,v_tol", [(dict(extrapolate=True), 1e-4),
+                                        (dict(extrapolate=True, solve_every=2), 1e-2),
+                                        (dict(solve_every=3), 2e-2)])
+def test_extrapolate_and_solve_every_match_tight_solve(opts, v_tol):
+    ref, st_ref = _karma_disc(tol=1e-11, restart=60, maxiter=40)
+    sim, st = _karma_disc(**opts)
+    assert sim.has_aux and len(st) == len(st_ref) + 1
+    assert len(sim.gates(st)) == len(ref.gates(st_ref)) == 1
+    v, vr = np.asarray(st[0]), np.asarray(st_ref[0])
+    assert np.abs(v - vr).max() < v_tol * (vr.max() - vr.min())
+    up, us, n = st[-2]
+    assert int(n) == 40
+    if sim.solve_every == 1:  # u_e is the latest solve
+        assert np.abs(np.asarray(st[-1]) - np.asarray(us)).max() == 0.0
+
+
+def test_extrapolate_needs_decoupled():
+    gs = grids2()
+    with pytest.raises(ValueError):
+        Bidomain(gs, Heat(), 0.1, 1.0, 1.0, scheme="coupled", extrapolate=True)

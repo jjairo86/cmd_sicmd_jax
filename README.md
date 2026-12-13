@@ -209,8 +209,21 @@ preconditioner, GPU notes, measured costs) is in
 `docs/bidomain/bidomain.pdf`. With equal anisotropy ratios (σ_e = λσ_i) the
 solver reproduces `TensorCMD` with D = λ/(1+λ) σ_i to 1e-8 (tested).
 Insulated phase-field tissue is the expensive case (≈200 GMRES iterations
-per cold solve, 5–15× the cost of a box or bath problem); a stronger
-preconditioner (overlapping Schwarz on the windows, or AMG) is the next step.
+per cold solve). In a running simulation it is much cheaper with the defaults
+(plain fast diagonalisation, `tol=1e-6`, `restart=30`) and the opt-in
+switches below. On the 2-D insulated disc they take a step from 281 ms to
+31 ms (3-D sphere, 32³: 649 → 50 ms), with V within 1e-5 of a tight solve:
+
+```python
+sim = Bidomain(grids, model, dt, si, se, phi=phi,
+               extrapolate=True,   # GMRES starts from 2 u_e^n - u_e^{n-1}
+               solve_every=2)      # optional: u_e every 2 steps, extrapolated in between
+state = sim.initial_state(V0, n0)  # now (V, *gates, aux, u_e); sim.gates(state) gives the gates
+```
+
+`solve_every=k` adds about 1e-3 (k = 2) to 6e-3 (k = 4) relative error in V,
+well below the O(dt) splitting error. Details and measurements are in
+`docs/bidomain/bidomain.pdf`, section "Cheaper elliptic solves".
 
 ### Precision
 
@@ -243,6 +256,31 @@ have weak fp64 throughput.
   time series, plus φ, the fibre direction and D. `--xdmf-world` writes
   scanner coordinates (NIfTI affine) to overlay the images; `--no-video`
   skips the rendering.
+* `examples/karma_3d_nifti_scroll_video.py`: scroll waves on the NIfTI
+  anatomy (monodomain, LDRB fibres, `TensorCMD`) and a video of V on the
+  myocardium surface. A planar S1 front starts at the apex; when it reaches
+  `--break-at` of the apex-base length, one side of a plane through the long
+  axis is reset to rest (`--protocol reset`, as in `karma_3d_scroll.py`), or a
+  cross-field S2 is applied when the S1 waveback gets there
+  (`--protocol cross`). The free ends curl into a counter-rotating scroll-wave
+  pair. `--cut-normal` / `--cut-flip` set the plane. Same `--render-only`,
+  `--xdmf`, `--clip`, `--pick-view`, `--camera cam.json` and `--orbit`
+  options as the other video scripts; the synthetic ventricles are used when
+  no `--nifti` is given. Resolution: `--ni` (subintervals, one value or
+  x y z) and `--nc` (points per subinterval), or a target spacing `--h`.
+  The defaults (`--h 1.8 --nc 6`) are finer than the other NIfTI scripts
+  because the cross-fibre front is only ~1.2 units wide; `--h 2.5 --nc 4`
+  gives visible undershoots and ripples behind the fronts, and the script
+  warns when the grid is that coarse.
+* `examples/karma_3d_bidomain_nifti_scroll_video.py`: the bidomain version
+  of the scroll-wave script (σ_i, σ_e from the LDRB frame, bath by default),
+  with V (jet, left) and φ_e (diverging, right) side by side and the same
+  `--pick-view` / `--camera` / `--orbit`, `--render-only`, `--xdmf`, `--ni` /
+  `--nc` options. The default protocol is `--protocol cross` (cross-field
+  S2), which gave a sustained scroll wave on the synthetic heart at
+  `--scale 1.5`; `--protocol reset` needs a larger heart (`--scale 2.5` or
+  more). About 0.9 s/step on 4 CPU cores at `--scale 1.5 --h 2.5 --nc 4`;
+  use a GPU for the default resolution.
 * `examples/benchmark_solvers.py`: per-step timing of every back-end, with
   `--dim 3` for 3-D.
 * `examples/karma_2d_bidomain.py`: broken-front spiral with the full bidomain
@@ -258,6 +296,10 @@ have weak fp64 throughput.
   myocardium surface. The heart sits in a conducting bath by default
   (`--bath`, mS/cm); `--insulated` is much slower. Sample (smaller heart,
   `--scale 1.5 --dt 0.5 --t-end 250`): `docs/bidomain/bidomain_heart.mp4`.
+  `--pick-view` opens an interactive PyVista window before rendering: orient
+  the heart, press `q` (or close it), and that camera is used for both panels;
+  `--camera cam.json` saves it (or, without `--pick-view`, loads it) so
+  `--render-only` runs can reuse the view. Add `--orbit 0` for a fixed camera.
 * `examples/benchmark_bidomain.py`: ms/step and GMRES iterations of the
   bidomain schemes for a box, a disc in a bath and an insulated disc.
 
